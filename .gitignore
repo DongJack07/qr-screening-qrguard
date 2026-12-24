@@ -221,3 +221,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# 本地敏感配置
+.env
+.env.*
+!.env.example
+
+# 日志和临时文件
+*.log
+logs/
+tmp/
+
+# 运行产物
+outputs/
+artifacts/
+reports/
+data/processed/
+
+# 原始样本、抓包、分析数据
+data/raw/
+samples/raw/
+
