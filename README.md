@@ -1,5 +1,9 @@
 # qrguard —— 二维码安检
 
+**qr-screening-qrguard**
+
+An introductory cybersecurity course project that decodes a QR code, analyzes the embedded link, and warns the user of potential risks before the link is opened.
+
 把二维码截图丢给它，它告诉你这条链接安不安全、为什么。
 命令行工具，无界面、无服务器、无数据库。
 
