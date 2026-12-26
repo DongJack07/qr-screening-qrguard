@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote, unquote_plus
 
 # C4 防御性上限：防超大字段撑爆解析器（只截断存储值，不做 D6 风险打分）
 _MAX_FIELD_LEN = 4096
 _MAX_VCARD_LINES = 2000
+# query 参数数量上限：防十万级参数拖垮解析器
+_MAX_QUERY_FIELDS = 256
 
 # 常见二级公共后缀（无需第三方 tldextract 依赖，覆盖常见域名即可）
 _TWO_PART_SUFFIXES = frozenset({
@@ -125,10 +127,36 @@ def _registered_domain(host: str | None) -> str | None:
     return ".".join(labels[-2:])
 
 
+def _safe_unquote(value: str, plus: bool = False) -> str:
+    """安全百分号解码：非法 % 或非 UTF-8 字节不抛错。"""
+    try:
+        return (unquote_plus if plus else unquote)(value, encoding="utf-8", errors="replace")
+    except Exception:
+        return value
+
+
 def _parse_qs_dict(qs: str) -> dict:
-    """query 字符串 -> dict；单值给字符串，重复参数给列表，空值保留。"""
-    parsed = parse_qs(qs, keep_blank_values=True)
-    return {k: (v[0] if len(v) == 1 else v) for k, v in parsed.items()}
+    """自写有上限的 query 解析（不依赖 urllib.parse_qs 的无上限行为）。
+
+    仅按 & 分隔（不拆 ;，避免值里的分号被误切）；单值给字符串，重复参数给列表。
+    """
+    result: dict = {}
+    # split 限定 maxsplit，避免为丢弃的尾部参数白白分配十万个子串
+    for pair in qs.split("&", _MAX_QUERY_FIELDS)[:_MAX_QUERY_FIELDS]:
+        if not pair:
+            continue
+        raw_k, _, raw_v = pair.partition("=")
+        k = _safe_unquote(raw_k, plus=True)
+        v = _safe_unquote(raw_v, plus=True)
+        if k in result:
+            old = result[k]
+            if isinstance(old, list):
+                old.append(v)
+            else:
+                result[k] = [old, v]
+        else:
+            result[k] = v
+    return result
 
 
 def _normalize_host(host: str | None) -> str | None:
@@ -159,24 +187,79 @@ def _payment_app_for(scheme: str, host: str | None) -> str | None:
 # ---------- C1 http / https & C5 支付 URI ----------
 
 
+def _split_host_port(hostport: str) -> tuple[str | None, int | None]:
+    """从 authority 的 host:port 段提取主机和端口（支持 [IPv6]、防畸形端口抛错）。"""
+    port: int | None = None
+    host_part = hostport
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end != -1:
+            host_part = hostport[1:end]
+            tail = hostport[end + 1:]
+            if tail.startswith(":") and tail[1:].isdigit():
+                p = int(tail[1:])
+                port = p if 0 <= p <= 65535 else None
+        else:
+            # 未闭合的 [：去掉方括号原样给 host，不抛异常
+            host_part = hostport.lstrip("[")
+    elif hostport.count(":") == 1:
+        host_part, _, port_str = hostport.partition(":")
+        if port_str.isdigit():
+            p = int(port_str)
+            port = p if 0 <= p <= 65535 else None
+    # 多个冒号且非 [IPv6]：视为未加括号的裸 IPv6，整段作 host
+    return _normalize_host(host_part), port
+
+
 def _parse_uri(text: str, scheme: str, kind: str = "url") -> dict:
+    """手写按浏览器语义切分 URI，不用 urllib.urlsplit 一把梭。
+
+    避开三类真实坑：
+    1. urlsplit 遇全角字符（如＠）NFKC 校验直接抛 ValueError，导致 host 丢失；
+    2. http(s) 下反斜杠 \\@ 混淆：浏览器把 \\ 当路径分隔，urlsplit 却把 \\ 后的域当真主机；
+    3. 端口非数字/超范围时访问 .port 抛 ValueError。
+    """
     result = _base_result(text, kind, scheme)
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        # 畸形 IPv6 括号等导致 urlsplit 抛错：不猜 host，保留已知字段安全返回
+
+    # 浏览器解析前会先去掉首尾控制字符/空格，并移除字符串内所有 \\t \\r \\n
+    u = "".join(ch for ch in text if ch not in "\t\r\n").strip("".join(chr(i) for i in range(0x21)))
+    _, sep, rest = u.partition(":")
+    if not sep:
         return result
 
-    host = _normalize_host(parts.hostname)
+    if scheme in ("http", "https"):
+        # WHATWG special scheme：scheme 后连续 / 和 \\ 都视作 authority 起始
+        after_slashes = rest.lstrip("/\\")
+        end = len(after_slashes)
+        for i, ch in enumerate(after_slashes):
+            if ch in "/\\?#":
+                end = i
+                break
+        authority = after_slashes[:end]
+        remainder = after_slashes[end:].replace("\\", "/")
+    else:
+        # 非特殊 scheme（支付 URI 等）：authority 只到 / ? # 为止
+        after_slashes = rest.lstrip("/")
+        end = len(after_slashes)
+        for i, ch in enumerate(after_slashes):
+            if ch in "/?#":
+                end = i
+                break
+        authority = after_slashes[:end]
+        remainder = after_slashes[end:]
+
+    # @ 陷阱：只认最后一个 @ 之后的真实主机（userinfo 里的 @ 忽略）
+    hostport = authority.rsplit("@", 1)[-1]
+    host, port = _split_host_port(hostport)
     result["host"] = host
+    result["port"] = port
     result["registered_domain"] = _registered_domain(host)
-    result["path"] = parts.path or ""
-    result["query"] = _parse_qs_dict(parts.query) if parts.query else {}
-    try:
-        result["port"] = parts.port
-    except ValueError:
-        # 非法端口（如 :abc 或超 65535）不抛异常，交给 D 层按原始文本判断
-        result["port"] = None
+
+    # 去掉 fragment 后拆 path / query
+    no_frag = remainder.split("#", 1)[0]
+    path_part, q_sep, query_str = no_frag.partition("?")
+    result["path"] = path_part
+    result["query"] = _parse_qs_dict(query_str) if q_sep else {}
 
     result["payment_app"] = _payment_app_for(scheme, host)
     return result
@@ -207,21 +290,23 @@ def _split_escaped(text: str, sep: str = ";") -> list[str]:
 
 def _parse_wifi(text: str) -> dict:
     result = _base_result(text, "wifi", "wifi")
-    body = text[len("WIFI:"):].strip()
+    # 注意：不对 body 整体 strip，避免吃掉密码/SSID 首尾空格；不做百分号解码
+    body = text[len("WIFI:"):]
     for item in _split_escaped(body, ";"):
-        if not item.strip():
+        if not item:
             continue
         key, sep, val = item.partition(":")
         if not sep:
             continue
         k = key.strip().upper()
-        if k == "S":
+        # 已知键首个生效，防不规范尾巴覆盖 SSID/密码
+        if k == "S" and result["ssid"] is None:
             result["ssid"] = _cap(val, result)
-        elif k == "T":
+        elif k == "T" and result["auth"] is None:
             result["auth"] = _cap(val.strip(), result)
-        elif k == "P":
+        elif k == "P" and result["password"] is None:
             result["password"] = _cap(val, result)
-        elif k == "H":
+        elif k == "H" and result["hidden"] is None:
             result["hidden"] = val.strip().lower() in ("true", "1", "yes")
     return result
 
@@ -233,7 +318,7 @@ def _parse_tel(text: str, scheme: str) -> dict:
     result = _base_result(text, scheme, scheme)
     rest = text[len(scheme) + 1:].strip()
     number, sep, qs = rest.partition("?")
-    result["phone"] = _cap(unquote(number).strip(), result)
+    result["phone"] = _cap(_safe_unquote(number).strip(), result)
     if sep and scheme == "sms":
         q = _parse_qs_dict(qs)
         result["query"] = q
@@ -306,17 +391,18 @@ def parse_payload(text: str) -> dict:
     4. 没有的字段填 null，不许省略字段。
     """
     raw = text if isinstance(text, str) else ("" if text is None else str(text))
-    s = raw.lstrip("\ufeff").strip()
+    s_left = raw.lstrip("\ufeff").lstrip()
+    s = s_left.rstrip()
 
     if not s:
         result = _base_result(raw, "text", None)
         result["note"] = "非链接"
         return result
 
-    upper = s.upper()
-    # C2 WIFI（二维码标准 WIFI: 前缀，先于通用 scheme 判断）
+    upper = s_left.upper()
+    # C2 WIFI（二维码标准 WIFI: 前缀，先于通用 scheme 判断；传 s_left 保留密码末尾空格）
     if upper.startswith("WIFI:"):
-        result = _parse_wifi(s)
+        result = _parse_wifi(s_left)
     # C4 vCard / MECARD
     elif upper.startswith("BEGIN:VCARD"):
         result = _parse_vcard(s)
