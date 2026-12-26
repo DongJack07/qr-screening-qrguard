@@ -76,20 +76,28 @@ def _binarize(gray: Image.Image) -> Image.Image:
     return gray.point(lambda p: 255 if p > threshold else 0, mode="L")
 
 
+def _upscale_factor(base: Image.Image) -> float:
+    """放大倍率：常规图给 2 倍；超大截图按内存预算缩小倍率，不直接放弃重试。"""
+    pixels = max(1, base.width * base.height)
+    factor = min(float(_UPSCALE), math.sqrt(_MAX_UPSCALE_PIXELS / pixels))
+    return factor if factor > 1.05 else 1.0
+
+
 def _binary_branch(base: Image.Image) -> _Candidate | None:
     """预处理分支：灰度 → 二值化 → 放大 2 倍。
 
     二值图用 NEAREST 放大，保留码元硬边界，避免插值把黑白糊成灰。
     """
-    if base.width * base.height * _UPSCALE * _UPSCALE > _MAX_UPSCALE_PIXELS:
+    factor = _upscale_factor(base)
+    if factor <= 1.0:
         return None
     gray = ImageOps.grayscale(base)
     binary = _binarize(gray)
     large = binary.resize(
-        (base.width * _UPSCALE, base.height * _UPSCALE),
+        (max(1, int(round(base.width * factor))), max(1, int(round(base.height * factor)))),
         Image.Resampling.NEAREST,
     )
-    return _Candidate(large, float(_UPSCALE))
+    return _Candidate(large, factor)
 
 
 def _preprocess(image: Image.Image) -> Iterator[_Candidate]:
@@ -107,10 +115,11 @@ def _preprocess(image: Image.Image) -> Iterator[_Candidate]:
     enhanced = ImageOps.autocontrast(ImageOps.grayscale(base), cutoff=1).convert("RGB")
     yield _Candidate(enhanced, 1.0)
 
-    if base.width * base.height * _UPSCALE * _UPSCALE <= _MAX_UPSCALE_PIXELS:
-        size = (base.width * _UPSCALE, base.height * _UPSCALE)
-        yield _Candidate(base.resize(size, Image.Resampling.LANCZOS), float(_UPSCALE))
-        yield _Candidate(enhanced.resize(size, Image.Resampling.LANCZOS), float(_UPSCALE))
+    factor = _upscale_factor(base)
+    if factor > 1.0:
+        size = (max(1, int(round(base.width * factor))), max(1, int(round(base.height * factor))))
+        yield _Candidate(base.resize(size, Image.Resampling.LANCZOS), factor)
+        yield _Candidate(enhanced.resize(size, Image.Resampling.LANCZOS), factor)
 
     binary_candidate = _binary_branch(base)
     if binary_candidate is not None:
