@@ -9,16 +9,16 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 
 ## 文件认领表（一个文件一个主人）
 
-| 文件 | 主人 | 阶段 |
-|---|---|---|
-| qrguard/decode.py | B | P1 |
-| qrguard/parse.py | B | P2 |
-| qrguard/detect/static.py + rules/rules.yaml | C | P3 |
-| qrguard/detect/net.py | D | P4 |
-| qrguard/detect/page.py | E | P5 |
-| qrguard/detect/forensic.py | F | P6 |
-| qrguard/score.py / report.py / __main__.py | A（队长） | P7/P9 |
-| docs/interfaces.md | A（队长，改动需队长审） | — |
+| 文件                                          | 主人           | 阶段    |
+| ------------------------------------------- | ------------ | ----- |
+| qrguard/decode.py                           | B            | P1    |
+| qrguard/parse.py                            | B            | P2    |
+| qrguard/detect/static.py + rules/rules.yaml | C            | P3    |
+| qrguard/detect/net.py                       | D            | P4    |
+| qrguard/detect/page.py                      | E            | P5    |
+| qrguard/detect/forensic.py                  | F            | P6    |
+| qrguard/score.py / report.py / __main__.py  | A（队长）        | P7/P9 |
+| docs/interfaces.md                          | A（队长，改动需队长审） | —     |
 
 ## 开发规矩
 
@@ -48,7 +48,6 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 6. 常见报错：
    - 提示符没有 (venv) 就敲 python -> 用错解释器，先激活；
    - 激活报"禁止运行脚本" -> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned 后重试；
-   - 不要装 opencv-python、pyzbar，本项目用 zxing-cpp。
 
 ## 跑起来
 
