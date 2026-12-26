@@ -48,7 +48,6 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 6. 常见报错：
    - 提示符没有 (venv) 就敲 python -> 用错解释器，先激活；
    - 激活报"禁止运行脚本" -> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned 后重试；
-   - 不要装 opencv-python、pyzbar，本项目用 zxing-cpp。
 
 ## 跑起来
 
