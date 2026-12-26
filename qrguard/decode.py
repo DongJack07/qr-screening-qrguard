@@ -18,7 +18,9 @@ from PIL import Image, ImageOps
 # 只认二维码族，避免一维条码误报到安检链路
 _QR_FORMATS = zxingcpp.BarcodeFormat.QRCode | zxingcpp.BarcodeFormat.MicroQRCode
 _UPSCALE = 2
-# 放大后像素上限，避免超大图放大导致内存暴涨
+# 工作图像素上限：超大截图先等比缩小再进预处理，避免"图太大解不出"
+_MAX_WORK_PIXELS = 6_000_000
+# 2 倍放大后像素上限（工作图放大的安全闸）
 _MAX_UPSCALE_PIXELS = 30_000_000
 # 纠偏的计算量上限；超大图跳过旋转搜索
 _MAX_DESKEW_PIXELS = 8_000_000
@@ -32,7 +34,7 @@ _DEDUP_IOU = 0.5
 class _Candidate:
     """一个预处理候选图及其坐标换算信息。
 
-    scale: 相对原图的放大倍率；
+    scale: 候选图相对【原图】的总缩放倍率（含超大图缩小与 2 倍放大）；
     rotation: 放大后额外施加的逆时针旋转角度（0 表示未纠偏）。
     """
 
@@ -44,6 +46,22 @@ class _Candidate:
 def _image_label(image_path: str | Path) -> str:
     """契约里的 image 字段：保留调用方给的路径形态，统一分隔符。"""
     return str(image_path).replace("\\", "/")
+
+
+def _working_copy(image: Image.Image) -> tuple[Image.Image, float]:
+    """图片输入：统一 RGB，超大截图等比缩到工作上限，返回 (工作图, 相对原图倍率)。
+
+    先缩后处理：既给"太大解不出"的截图一个缩小候选，又保证后续 2 倍放大
+    在任何输入尺寸下都会真正执行，且不会撑爆内存；倍率用于坐标还原回原图。
+    """
+    base = image.convert("RGB")
+    width, height = base.size
+    pixels = max(1, width * height)
+    if pixels <= _MAX_WORK_PIXELS:
+        return base, 1.0
+    fit = math.sqrt(_MAX_WORK_PIXELS / pixels)
+    size = (max(1, int(round(width * fit))), max(1, int(round(height * fit))))
+    return base.resize(size, Image.Resampling.LANCZOS), size[0] / width
 
 
 def _otsu_threshold(gray: Image.Image) -> int:
@@ -76,52 +94,42 @@ def _binarize(gray: Image.Image) -> Image.Image:
     return gray.point(lambda p: 255 if p > threshold else 0, mode="L")
 
 
-def _upscale_factor(base: Image.Image) -> float:
-    """放大倍率：常规图给 2 倍；超大截图按内存预算缩小倍率，不直接放弃重试。"""
-    pixels = max(1, base.width * base.height)
-    factor = min(float(_UPSCALE), math.sqrt(_MAX_UPSCALE_PIXELS / pixels))
-    return factor if factor > 1.05 else 1.0
-
-
-def _binary_branch(base: Image.Image) -> _Candidate | None:
+def _binary_branch(base: Image.Image, w_scale: float) -> _Candidate | None:
     """预处理分支：灰度 → 二值化 → 放大 2 倍。
 
     二值图用 NEAREST 放大，保留码元硬边界，避免插值把黑白糊成灰。
     """
-    factor = _upscale_factor(base)
-    if factor <= 1.0:
+    if base.width * base.height * _UPSCALE * _UPSCALE > _MAX_UPSCALE_PIXELS:
         return None
     gray = ImageOps.grayscale(base)
     binary = _binarize(gray)
     large = binary.resize(
-        (max(1, int(round(base.width * factor))), max(1, int(round(base.height * factor)))),
+        (base.width * _UPSCALE, base.height * _UPSCALE),
         Image.Resampling.NEAREST,
     )
-    return _Candidate(large, factor)
+    return _Candidate(large, w_scale * _UPSCALE)
 
 
-def _preprocess(image: Image.Image) -> Iterator[_Candidate]:
+def _preprocess(base: Image.Image, w_scale: float) -> Iterator[_Candidate]:
     """预处理：产出候选图，解码后按 scale / rotation 还原到原图坐标。
 
-    1. 原图（统一 RGB，兼容 RGBA / 调色板等模式）
+    1. 工作图（超大截图已等比缩小，兼容 RGBA / 调色板等模式）
     2. 灰度 + 自动对比度（应对翻拍、低对比）
-    3. 原图放大 2 倍（契约要求解不出时放大重试；同时可捞出一图多码里的小码）
+    3. 工作图放大 2 倍（契约要求解不出时放大重试；同时可捞出一图多码里的小码）
     4. 灰度增强图放大 2 倍
     5. 灰度 → 二值化 → 放大 2 倍（硬边界候选）
     """
-    base = image.convert("RGB")
-    yield _Candidate(base, 1.0)
+    yield _Candidate(base, w_scale)
 
     enhanced = ImageOps.autocontrast(ImageOps.grayscale(base), cutoff=1).convert("RGB")
-    yield _Candidate(enhanced, 1.0)
+    yield _Candidate(enhanced, w_scale)
 
-    factor = _upscale_factor(base)
-    if factor > 1.0:
-        size = (max(1, int(round(base.width * factor))), max(1, int(round(base.height * factor))))
-        yield _Candidate(base.resize(size, Image.Resampling.LANCZOS), factor)
-        yield _Candidate(enhanced.resize(size, Image.Resampling.LANCZOS), factor)
+    if base.width * base.height * _UPSCALE * _UPSCALE <= _MAX_UPSCALE_PIXELS:
+        size = (base.width * _UPSCALE, base.height * _UPSCALE)
+        yield _Candidate(base.resize(size, Image.Resampling.LANCZOS), w_scale * _UPSCALE)
+        yield _Candidate(enhanced.resize(size, Image.Resampling.LANCZOS), w_scale * _UPSCALE)
 
-    binary_candidate = _binary_branch(base)
+    binary_candidate = _binary_branch(base, w_scale)
     if binary_candidate is not None:
         yield binary_candidate
 
@@ -162,7 +170,7 @@ def _corners(
 ) -> list[list[int]]:
     """四角像素坐标，顺序同契约示例：左上 → 右上 → 右下 → 左下。
 
-    纠偏候选图中的坐标先逆旋转回放大图坐标系，再除以放大倍率回原图。
+    纠偏候选图中的坐标先逆旋转回缩放图坐标系，再除以总倍率回原图。
     """
     width, height = size
     angle = candidate.rotation
@@ -245,14 +253,14 @@ def decode_image(image_path: str | Path) -> dict:
         return result
 
     size = image.size
-    base = image.convert("RGB")
+    base, w_scale = _working_copy(image)
     codes: list[dict] = []
 
-    _collect(_preprocess(image), size, codes)
+    _collect(_preprocess(base, w_scale), size, codes)
 
     # 必要时纠偏：常规分支（含二值化 2 倍）全解不出时，才做旋转搜索
     if not codes:
-        binary_candidate = _binary_branch(base)
+        binary_candidate = _binary_branch(base, w_scale)
         if binary_candidate is not None:
             for candidate in _deskew_candidates(binary_candidate):
                 if _collect(iter((candidate,)), size, codes):
