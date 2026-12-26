@@ -1,0 +1,40 @@
+# -*- coding: utf-8 -*-
+"""唯一入口 —— 主人：A（队长）
+用法：python -m qrguard scan <图片路径>
+各层还没实现时，会明确提示卡在哪一层、该找谁。
+"""
+import argparse
+import sys
+
+from . import decode, parse, score, report
+from .detect import static, net, page, forensic
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="qrguard", description="二维码安检：点开之前，先过安检")
+    ap.add_argument("command", choices=["scan"])
+    ap.add_argument("image", help="二维码图片路径")
+    ap.add_argument("--json", action="store_true", help="输出 JSON")
+    args = ap.parse_args()
+
+    stages = [
+        ("P1 解码(B)", lambda: decode.decode_image(args.image)),
+    ]
+    try:
+        decoded = stages[0][1]()
+        findings = []
+        for text_code in decoded["codes"]:
+            parsed = parse.parse_payload(text_code["text"])
+            context = {"image_path": args.image, "codes": decoded["codes"]}
+            for mod in (static, net, page, forensic):
+                findings.extend(mod.detect(parsed, context))
+        result = score.score(findings)
+        print(report.render(result, "json" if args.json else "text"))
+        return {"safe": 0, "suspicious": 2, "high": 3}.get(result["level"], 1)
+    except NotImplementedError as e:
+        print(f"[骨架阶段] {e} —— 该层实现后即可跑通全链路", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

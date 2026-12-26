@@ -1,0 +1,91 @@
+# qrguard 接口契约（全队唯一标准）
+
+> 本文件是全队并行的前提。**改接口必须队长审**，任何人不许私改字段名。
+> 各模块开发时，上游还没写完就用本文的示例 JSON 当假数据，不要等。
+
+## 1. decode 输出（B 负责，P1）
+
+`decode_image(image_path) -> dict`
+
+```json
+{
+  "image": "samples/normal.png",
+  "codes": [
+    {
+      "text": "https://www.example.com/index.html",
+      "position": [[10, 10], [210, 10], [210, 210], [10, 210]]
+    }
+  ]
+}
+```
+
+- 解码失败：`"codes": []`，不抛异常给上层。
+- 一图多码：全部返回，不许只取第一个。
+- `position` 是码的四角像素坐标，P6 图像取证要用，必须给。
+
+## 2. parse 输出（B 负责，P2）
+
+`parse_payload(text) -> dict`，对 decode 出的每条 text 各调一次。
+
+```json
+{
+  "kind": "url",
+  "raw": "http://www.bank.com@evil.cn/verify",
+  "scheme": "http",
+  "host": "evil.cn",
+  "registered_domain": "evil.cn",
+  "path": "/verify",
+  "query": {}
+}
+```
+
+- `kind` 取值：`url | wifi | tel | sms | vcard | text | unknown`。
+- `host` 必须是真实主机：`@` 陷阱取 `@` 之后的部分。
+- 非 URL 类型没有的字段填 `null`，不许省略字段。
+- 认不出的 scheme：`kind: "unknown"`，不猜。
+
+## 3. detect 输出（C/D/E/F 负责，P3–P6）
+
+四个检测模块统一签名：`detect(parsed: dict, context: dict) -> list[dict]`
+
+- `parsed`：第 2 节的 parse 输出。
+- `context`：共享上下文，含 `image_path`、`codes`（decode 原始输出）、`final_url`（net 模块拿到的落地地址，page 模块用）。
+- 返回 findings 列表，每条：
+
+```json
+{
+  "module": "static",
+  "rule_id": "IP_LITERAL",
+  "weight": 25,
+  "reason": "IP 直连，无域名",
+  "evidence": "45.32.1.7"
+}
+```
+
+- `module` 取值：`static | net | page | forensic`。
+- **查不了 ≠ 安全**：网络失败、页面抓不到时返回 `rule_id: "UNVERIFIABLE"`、`weight: 0`，不许静默当没事。
+- `weight` 从 rules.yaml 读（static），其余模块可先写常量，P7 统一收编。
+
+## 4. score 输出（A 负责，P7）
+
+`score(findings: list) -> dict`
+
+```json
+{
+  "score": 82,
+  "level": "high",
+  "reasons": [
+    {"rule_id": "SHORT_LINK", "weight": 30, "reason": "短链，跳转到未知域名"}
+  ]
+}
+```
+
+- `level` 取值：`safe(0–24) | suspicious(25–59) | high(60+) | unknown`。
+- 一票否决项命中时直接 `high`，score 拉到 100。
+- 每条 reason 必须能对回某条 finding，不许凭空生成。
+
+## 5. 全队规矩
+
+1. 一个文件一个主人，见 README 的认领表。
+2. 每人一个 git 分支，只有队长能合 main。
+3. 字段要加可以，要改名/删字段必须先在群里说，队长点头才动。
