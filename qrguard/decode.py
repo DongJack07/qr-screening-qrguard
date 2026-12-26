@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """P1 解码层 —— 主人：B
 契约见 docs/interfaces.md 第 1 节。
-可参考 hello_check.py 里已验证过的解码写法。
+解码用 zxingcpp.read_barcodes(PIL.Image.open(path))，样本图在 samples/。
 """
 from pathlib import Path
 

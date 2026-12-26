@@ -44,7 +44,7 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
    .\venv\Scripts\Activate.ps1
    python -m pip install --only-binary=:all: -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 5. 验收：python -c "import zxingcpp,PIL,yaml,qrcode; print('环境OK')"
-   再跑 python hello_check.py，三张图全部 [通过] 即合格。
+   输出 环境OK 即合格。
 6. 常见报错：
    - 提示符没有 (venv) 就敲 python -> 用错解释器，先激活；
    - 激活报"禁止运行脚本" -> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned 后重试；
