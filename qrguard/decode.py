@@ -2,8 +2,8 @@
 """P1 解码层 —— 主人：B
 契约见 docs/interfaces.md 第 1 节。
 流水线：图片输入 → 预处理 → 解码引擎 → payload + 码位置。
-主引擎 zxing-cpp（pip 直装）；pyzbar（Windows 常缺 DLL）与
-cv2.QRCodeDetector 为可选兜底，不写进 requirements.txt，缺失即自动顺延。
+解码引擎只用 zxing-cpp（pip 直接装）：绕开 pyzbar 在 64 位 Windows 缺
+libzbar-64.dll 与 opencv-python 依赖问题，符合 README 环境清单。
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ _MAX_UPSCALE_PIXELS = 30_000_000
 _MAX_DESKEW_PIXELS = 8_000_000
 # 纠偏候选角度（度，逆时针为正），按偏离 0° 由近到远尝试
 _DESKEW_ANGLES = (2, -2, 4, -4, 6, -6, 8, -8, 10, -10, 12, -12, 15, -15)
-# 同一码在不同引擎/候选图上重复命中时的包围盒 IoU 阈值
+# 同一码在不同候选图上重复命中时的包围盒 IoU 阈值
 _DEDUP_IOU = 0.5
 
 
@@ -135,101 +135,26 @@ def _deskew_candidates(candidate: _Candidate) -> Iterator[_Candidate]:
         yield _Candidate(rotated, candidate.scale, float(angle))
 
 
-# ---------- 解码引擎链：zxing-cpp → pyzbar → cv2.QRCodeDetector ----------
-
-
-def _order_corners(points: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
-    """把任意起点/绕向的四角整理成契约顺序：左上 → 右上 → 右下 → 左下。
-
-    先绕质心按极角排序得到顺时针环序，再以 x+y 最小点为左上起点。
-    """
-    pts = [(float(x), float(y)) for x, y in points][:4]
-    cx = sum(p[0] for p in pts) / len(pts)
-    cy = sum(p[1] for p in pts) / len(pts)
-    pts.sort(key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
-    start = min(range(len(pts)), key=lambda i: pts[i][0] + pts[i][1])
-    return pts[start:] + pts[:start]
-
-
-def _zxingcpp_engine(image: Image.Image) -> list[tuple[str, list[tuple[float, float]]]]:
-    """首选：zxing-cpp（requirements.txt 中唯一解码依赖）。"""
-    barcodes = zxingcpp.read_barcodes(image, formats=_QR_FORMATS)
-    codes = []
-    for barcode in barcodes:
-        pos = barcode.position
-        corners = [(pos.top_left.x, pos.top_left.y), (pos.top_right.x, pos.top_right.y),
-                   (pos.bottom_right.x, pos.bottom_right.y), (pos.bottom_left.x, pos.bottom_left.y)]
-        codes.append((getattr(barcode, "text", ""), corners))
-    return codes
-
-
-def _pyzbar_engine(image: Image.Image) -> list[tuple[str, list[tuple[float, float]]]]:
-    """备用：pyzbar（Windows 常缺 zbar DLL，未安装或加载失败时自动顺延）。"""
-    from pyzbar import pyzbar
-
-    codes = []
-    for item in pyzbar.decode(image):
-        data = item.data
-        text = data.decode("utf-8", errors="replace") if isinstance(data, (bytes, bytearray)) else str(data)
-        polygon = getattr(item, "polygon", None)
-        if polygon and len(polygon) >= 4:
-            corners = _order_corners([(p.x, p.y) for p in polygon])
-            codes.append((text, corners))
-    return codes
-
-
-def _cv2_engine(image: Image.Image) -> list[tuple[str, list[tuple[float, float]]]]:
-    """兜底：cv2.QRCodeDetector（需 opencv-python + numpy，可选）。"""
-    import cv2
-    import numpy as np
-
-    frame = cv2.cvtColor(np.array(image.convert("RGB")), cv2.COLOR_RGB2BGR)
-    detector = cv2.QRCodeDetector()
-    codes = []
-    if hasattr(detector, "detectAndDecodeMulti"):
-        try:
-            ok, texts, points, _ = detector.detectAndDecodeMulti(frame)
-        except Exception:
-            # 老版本 OpenCV 可能暴露方法但不可用，退回单码接口
-            ok, texts, points = False, [], None
-        if ok and points is not None:
-            for text, quad in zip(texts, points):
-                if text and len(quad) >= 4:
-                    codes.append((text, _order_corners([(p[0], p[1]) for p in quad])))
-    if not codes:
-        text, points, _ = detector.detectAndDecode(frame)
-        if text and points is not None and len(points) >= 4:
-            codes.append((text, _order_corners([(p[0], p[1]) for p in points])))
-    return codes
-
-
-_ENGINE_ORDER = ("zxingcpp", "pyzbar", "cv2")
-_ENGINES = {
-    "zxingcpp": _zxingcpp_engine,
-    "pyzbar": _pyzbar_engine,
-    "cv2": _cv2_engine,
-}
-# 缺失 / DLL 加载失败的引擎本轮不再重复尝试
-_engine_broken: set[str] = set()
+# ---------- 解码引擎：zxing-cpp（pip 直装，绕开 pyzbar DLL 坑） ----------
 
 
 def _decode_candidate(candidate: _Candidate) -> list[tuple[str, list[tuple[float, float]]]]:
-    """解码引擎：按优先级尝试，前者未命中或不可用才顺延，异常不向上抛。"""
-    for name in _ENGINE_ORDER:
-        if name in _engine_broken:
-            continue
-        try:
-            codes = _ENGINES[name](candidate.image)
-        except (ImportError, OSError):
-            # 未安装 / Windows 缺 zbar DLL → 本轮不再重试，永久降级
-            _engine_broken.add(name)
-            continue
-        except Exception:
-            # 单张图引擎内部异常只跳过该候选，不影响后续图片
-            continue
-        if codes:
-            return codes
-    return []
+    """解码引擎：zxingcpp.read_barcodes，一图多码全部返回，失败不向上抛。"""
+    try:
+        barcodes = zxingcpp.read_barcodes(candidate.image, formats=_QR_FORMATS)
+    except Exception:
+        return []
+    codes = []
+    for barcode in barcodes:
+        pos = barcode.position
+        corners = [
+            (pos.top_left.x, pos.top_left.y),
+            (pos.top_right.x, pos.top_right.y),
+            (pos.bottom_right.x, pos.bottom_right.y),
+            (pos.bottom_left.x, pos.bottom_left.y),
+        ]
+        codes.append((getattr(barcode, "text", ""), corners))
+    return codes
 
 
 def _corners(
@@ -265,9 +190,9 @@ def _bbox(position: list[list[int]]) -> tuple[int, int, int, int]:
 
 
 def _is_duplicate(text: str, position: list[list[int]], codes: list[dict]) -> bool:
-    """同一码在不同预处理/引擎上可能重复命中，按文本 + 位置重合度去重。
+    """同一码在不同预处理候选图上可能重复命中，按文本 + 位置重合度去重。
 
-    不同引擎给的四角可能有几像素偏差，用包围盒 IoU 避免同一码被记两次；
+    不同候选图给的四角可能有几像素偏差，用包围盒 IoU 避免同一码被记两次；
     一图多个相同内容但位置分开的码不会被误合并。
     """
     ax1, ay1, ax2, ay2 = _bbox(position)
