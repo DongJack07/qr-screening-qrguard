@@ -597,7 +597,10 @@ class TestAuditFindings(_P4TestBase):
         for status in (302, 404, 503):
             ch = _Chan(_http_response(status, "http://other.example/", b"err"))
             with self.assertRaises(net._FetchError):
-                net._fetch_via_channel(ch, net._OPENPHISH_FEED_URL, net._Budget(20.0))
+                # 用 http 而非 https 的 _OPENPHISH_FEED_URL：本用例只验证"非 2xx -> _FetchError"，
+                # 真实 TLS 握手无法在 FakeSocket 上进行（Python 3.14 的 ssl 会先调 getsockopt），
+                # 那不是本用例要覆盖的分支。
+                net._fetch_via_channel(ch, "http://openphish.local/feed.txt", net._Budget(20.0))
 
         with mock.patch.object(net, "_fetch_via_channel", side_effect=net._FetchError("HTTP 404")), \
              mock.patch.object(net, "_establish_stream"):
