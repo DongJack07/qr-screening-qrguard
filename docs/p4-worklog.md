@@ -12,7 +12,7 @@
 3. `deploy/p4-net/Dockerfile`：P4 隔离镜像（Python 3.13-slim，非 root uid 10001，默认开启隔离与容器身份核验开关）。
 4. `deploy/p4-net/p4_entry.py`：容器内独立入口（`decode -> parse -> static + net`），支持直接传 URL 或容器内二维码图片路径，绕开会卡在 E/F 骨架的总入口 `__main__.py`。
 5. `deploy/p4-net/run_docker.ps1` / `deploy/p4-net/run_docker.sh`：一键构建与加固运行脚本（Windows 脚本为纯 ASCII）。
-6. `docs/P4工作日志-2026-12-28.md`：本工作日志。
+6. `docs/p4-worklog.md`：本工作日志。
 
 ## 二、功能实现（对应总体骨架 D2 + D3）
 
