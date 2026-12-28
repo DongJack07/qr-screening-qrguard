@@ -50,9 +50,15 @@ def _load_rules() -> dict:
 
 
 def _expand_list(values: list) -> str:
-    """清单转义后拼成正则交替组（按长度降序，避免短词吃掉长词前缀）。"""
+    """清单转义后拼成正则交替组（按长度降序，避免短词吃掉长词前缀）。
+    必须包 (?:...) 非捕获组：否则交替项会脱离 pattern 里前后锚点的约束，
+    中间项变成无锚点子串匹配（如 microsoft.com 含 t.co 被误判短链）。
+    空清单返回空串，由调用方的 (?!) 兜底为永不命中。
+    """
     items = sorted((re.escape(str(v).lower()) for v in values if v), key=len, reverse=True)
-    return "|".join(items)
+    if not items:
+        return ""
+    return "(?:" + "|".join(items) + ")"
 
 
 def _materialize(data: dict) -> dict:
