@@ -1,0 +1,185 @@
+# P8 静态层测试集 —— 主人：C
+# 说明：本文件是 P8 回归测试的输入，tests/test_static_rules.py 读取它跑 static.detect。
+# 每条用例：
+#   text        二维码载荷字符串（喂给 parse.parse_payload，再喂给 static.detect）
+#   expect      规则启用时期望命中的 rule_id 集合；空集合表示不应有任何静态命中。
+#               若某规则在 rules.yaml 临时设为 enabled=false，运行时自动从期望中扣除，无需改测试。
+#   level_hint  人工标注风险倾向：malicious / neutral / benign，仅供 P8 统计，不参与打分
+#   note        用例说明 / 来源
+# 维护原则：
+#   1. 每条恶意用例必须能回对到 rules.yaml 的某条规则；
+#   2. 良性用例用于防误报，规则改动后不得把它们打到恶意规则上；
+#   3. 非 URL（WIFI/tel/vcard/text/unknown）统一放末尾，static 应返回空。
+
+cases:
+
+  # ================= 恶意 / 风险样本 =================
+
+  - text: "http://45.32.1.7/login"
+    expect: [IP_LITERAL, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "IP 直连 + 登录词"
+
+  - text: "http://bank-login.45.32.1.7/verify"
+    expect: [IP_BRAND_PREFIX, SENSITIVE_KEYWORD, MULTI_SUBDOMAIN]
+    level_hint: malicious
+    note: "品牌前缀拼 IP"
+
+  - text: "http://www.bank.com@evil.cn/verify"
+    expect: [AT_TRAP, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "@ 陷阱，真实主机在 @ 之后"
+
+  - text: "http://45.32.1.7@safe.example.com/"
+    expect: [AT_TRAP]
+    level_hint: neutral
+    note: "@ 前是假 IP 诱饵，真实主机是 example.com，不得误报 IP_LITERAL"
+
+  - text: "http://bank.example@45.32.1.7/verify"
+    expect: [IP_LITERAL, AT_TRAP, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "@ 前是伪装域名，真实主机是 IP；AT_TRAP 与 IP_LITERAL 独立命中"
+
+  - text: "http://a@b@bit.ly/x"
+    expect: [AT_TRAP, SHORT_LINK]
+    level_hint: malicious
+    note: "多个 @ 时以最后一个 @ 后的真实主机为准，命中短链且命中 AT_TRAP"
+
+  - text: "https://www.example.com?email=a@b.com"
+    expect: []
+    level_hint: benign
+    note: "query 里的 @ 不是 authority userinfo，不得误判 AT_TRAP"
+
+  - text: "https://www.example.com/download?ref=xn--abc123"
+    expect: []
+    level_hint: benign
+    note: "query 参数值里的 xn-- 不在 authority 主机段，不得误报 PUNYCODE_IDN"
+
+  - text: "https://login.example.xyz/login?next=login"
+    expect: [CHEAP_TLD, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "敏感词重复出现仍按规则独立给分一次，不重复刷分"
+
+  - text: "https://t.co/abc123"
+    expect: [SHORT_LINK]
+    level_hint: malicious
+    note: "海外短链"
+
+  - text: "https://b23.tv/9xQaB"
+    expect: [SHORT_LINK]
+    level_hint: neutral
+    note: "国内短链（常被搬运，人工复核）"
+
+  - text: "https://account-update.xyz/login?sid=123"
+    expect: [CHEAP_TLD, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "廉价 TLD + 账号更新词"
+
+  - text: "https://a.b.c.d.example.com/verify"
+    expect: [MULTI_SUBDOMAIN, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "多级子域堆叠"
+
+  - text: "https://xn--bcher-kva.example.org/"
+    expect: [PUNYCODE_IDN]
+    level_hint: malicious
+    note: "punycode 同形域"
+
+  - text: "http://bank.example:8081/secure"
+    expect: [NONSTANDARD_PORT, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "非标端口 8081"
+
+  - text: "https://www.example.com/%252e%252f%252e%252fetc%252fpasswd"
+    expect: [MULTI_ENCODING, EXCESSIVE_ENCODING]
+    level_hint: malicious
+    note: "双重编码遍历路径（编码字符占比 33% 超过阈值，按独立命中原则同时命中两条）"
+
+  - text: "https://www.example.com/login?q=%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e%2e"
+    expect: [EXCESSIVE_ENCODING, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "编码占比过高"
+
+  - text: "https://login-verify.win/account?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    expect: [CHEAP_TLD, SENSITIVE_KEYWORD, OVERLONG_URL]
+    level_hint: malicious
+    note: "超长 URL + 风险 TLD + 敏感词"
+
+  - text: "https://客服中心-验证码.loan/确认退款"
+    expect: [CHEAP_TLD, SENSITIVE_KEYWORD]
+    level_hint: malicious
+    note: "中文诱导词 + 风险 TLD"
+
+  # ================= 良性样本（防误报） =================
+
+  - text: "https://www.example.com/index.html"
+    expect: []
+    level_hint: benign
+    note: "正常示例站"
+
+  - text: "https://www.baidu.com/"
+    expect: []
+    level_hint: benign
+    note: "知名正规站点"
+
+  - text: "https://docs.python.org/3.13/library/urllib.html"
+    expect: []
+    level_hint: benign
+    note: "官方文档路径，无风险特征"
+
+  - text: "https://github.com/DongJack07/qr-screening-qrguard"
+    expect: []
+    level_hint: benign
+    note: "仓库地址"
+
+  - text: "https://api.example.com"
+    expect: []
+    level_hint: benign
+    note: "单级子域，层级正常、无风险特征"
+
+  - text: "https://example.co.uk/v2/users"
+    expect: []
+    level_hint: benign
+    note: "裸域 + 公共后缀，层级正常"
+
+  - text: "https://www.example.com:443/"
+    expect: []
+    level_hint: benign
+    note: "标准端口 443"
+
+  - text: "https://shop.example.com/item/123"
+    expect: []
+    level_hint: benign
+    note: "shop 路径词命中的是域名 TLD 规则，host 不是 shop TLD"
+
+  - text: "https://news.example.me/"
+    expect: [CHEAP_TLD]
+    level_hint: neutral
+    note: ".me 在风险清单内，仅作加权线索（非恶意定论）"
+
+  # ================= 非 URL 载荷（static 必须返回空） =================
+
+  - text: "WIFI:T:WPA;S:home;P:123456;;"
+    expect: []
+    level_hint: benign
+    note: "WIFI 载荷不参与 URL 静态判定"
+
+  - text: "tel:+8613800138000"
+    expect: []
+    level_hint: benign
+    note: "电话链接"
+
+  - text: "sms:+8613800138000?body=hello"
+    expect: []
+    level_hint: benign
+    note: "短信链接"
+
+  - text: "BEGIN:VCARD\nFN:张三\nTEL:13800138000\nEND:VCARD"
+    expect: []
+    level_hint: benign
+    note: "名片"
+
+  - text: "这是一段纯文本，没有链接"
+    expect: []
+    level_hint: benign
+    note: "纯文本"

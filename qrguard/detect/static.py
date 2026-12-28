@@ -1,14 +1,249 @@
 # -*- coding: utf-8 -*-
 """P3 URL 静态特征 —— 主人：C
 契约见 docs/interfaces.md 第 3 节。规则一律写进 rules/rules.yaml，不许写死在代码里。
+
+detect(parsed, context) -> list[dict]，纯文本规则、不联网。
+每条规则独立命中、独立给分、独立给理由；返回 finding 字段固定：
+  module / rule_id / weight / reason / evidence。
+
+规则库维护约定：
+- 代码只做通用匹配，不按具体 rule_id 写分支；域名、关键词、端口、阈值全在 YAML；
+- 主机类规则读取 parsed["host"]（parse 已按 @ 之后取真实主机）；AT_TRAP 与 PUNYCODE_IDN 查原始
+  authority（后者兼容上游 parse 把 xn-- 转成 Unicode 的实现）；
+- 规则 enabled=false 时跳过；lists 里的清单在加载时替换进正则占位符；
+- 规则库加载失败或单条规则配置异常时返回 rule_id="UNVERIFIABLE"、weight=0，不当安全。
 """
+from __future__ import annotations
+
+import ipaddress
+import re
+from pathlib import Path
+
+import yaml
+
+# rules.yaml 与本文件的相对位置：qrguard/detect/static.py -> qrguard/rules/rules.yaml
+_RULES_PATH = Path(__file__).resolve().parent.parent / "rules" / "rules.yaml"
+
+# 懒加载 + 按文件修改时间失效：避免每次扫码读盘，也便于测试动态改 YAML
+_rules_cache: dict | None = None
+_rules_cache_source: Path | None = None
+_rules_cache_mtime_ns: int | None = None
 
 
-def detect(parsed: dict, context: dict) -> list:
-    """纯文本规则检测，不联网。TODO(C): 实现 P3。
+def _load_rules() -> dict:
+    """读取并实例化规则库；文件变化后自动重新加载。"""
+    global _rules_cache, _rules_cache_source, _rules_cache_mtime_ns
+    mtime_ns = _RULES_PATH.stat().st_mtime_ns
+    if (
+        _rules_cache is None
+        or _rules_cache_source != _RULES_PATH
+        or _rules_cache_mtime_ns != mtime_ns
+    ):
+        with _RULES_PATH.open("r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        if not isinstance(data, dict):
+            raise ValueError("rules.yaml 顶层必须是映射")
+        _rules_cache = _materialize(data)
+        _rules_cache_source = _RULES_PATH
+        _rules_cache_mtime_ns = mtime_ns
+    return _rules_cache
 
-    首批规则：IP 直连、短链域名、@ 陷阱、廉价顶级域、
-    超长 URL、多重编码、敏感词堆叠、非标端口。
-    每条规则独立命中、独立给分、独立给理由。
+
+def _expand_list(values: list) -> str:
+    """清单转义后拼成正则交替组（按长度降序，避免短词吃掉长词前缀）。
+    必须包 (?:...) 非捕获组：否则交替项会脱离 pattern 里前后锚点的约束，
+    中间项变成无锚点子串匹配（如 microsoft.com 含 t.co 被误判短链）。
+    空清单返回空串，由调用方的 (?!) 兜底为永不命中。
     """
-    raise NotImplementedError("P3 未实现：主人 C")
+    items = sorted((re.escape(str(v).lower()) for v in values if v), key=len, reverse=True)
+    if not items:
+        return ""
+    return "(?:" + "|".join(items) + ")"
+
+
+def _materialize(data: dict) -> dict:
+    """把 rules.yaml 的 lists 展开到 pattern 占位符中。"""
+    lists = data.get("lists", {}) or {}
+    placeholders = {
+        "<SHORT_DOMAINS>": _expand_list(lists.get("short_domains", [])),
+        "<RISKY_TLDS>": _expand_list(lists.get("risky_tlds", [])),
+        "<SENSITIVE_WORDS>": _expand_list(lists.get("sensitive_words", [])),
+    }
+    rules = data.get("rules", []) or []
+    if not isinstance(rules, list):
+        raise ValueError("rules 必须是列表")
+
+    for rule in rules:
+        pattern = rule.get("pattern")
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        for token, expanded in placeholders.items():
+            if token in pattern:
+                # 清单为空时用永不命中的组，避免把尖括号占位符当普通字符静默匹配
+                pattern = pattern.replace(token, expanded or "(?!)")
+        rule["pattern"] = pattern
+    return data
+
+
+def _field(parsed: dict, field_name: str) -> str:
+    """按规则声明的字段取值；缺失或非字符串一律按空串处理。"""
+    value = parsed.get(field_name)
+    return value if isinstance(value, str) else ""
+
+
+def _threshold(rule: dict, thresholds: dict, key: str = "threshold"):
+    name = rule.get(key)
+    if not name or name not in thresholds:
+        raise ValueError(f"规则 {rule.get('id', '')} 引用了不存在的阈值配置: {name!r}")
+    return thresholds[name]
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _effective_port(parsed: dict) -> int | None:
+    """优先用 parsed['port'] 扩展字段；契约示例未带该字段时从 raw 的 authority 兜底。"""
+    port = parsed.get("port")
+    if isinstance(port, int) and not isinstance(port, bool):
+        return port
+
+    raw = _field(parsed, "raw")
+    m = re.match(r"^[a-z][a-z0-9+.-]*://([^/\\?#]*)", raw, re.IGNORECASE)
+    if not m:
+        return None
+    hostport = m.group(1).rsplit("@", 1)[-1]
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        tail = hostport[end + 1:] if end != -1 else ""
+        port_str = tail[1:] if tail.startswith(":") else ""
+    elif hostport.count(":") == 1:
+        port_str = hostport.partition(":")[2]
+    else:
+        port_str = ""
+
+    if port_str.isdigit():
+        value = int(port_str)
+        if 0 <= value <= 65535:
+            return value
+    return None
+
+
+# ---------- 通用检查器：按检查类型分派，绝不按具体 rule_id 分支 ----------
+
+
+def _check_hit(rule: dict, parsed: dict, thresholds: dict) -> tuple[bool, str]:
+    """执行 YAML 中 check 字段声明的通用检查，返回 (是否命中, evidence)。"""
+    check = rule.get("check")
+    field_name = rule.get("field", "raw")
+    value = _field(parsed, field_name)
+
+    if check == "port_not_in":
+        port = _effective_port(parsed)
+        if port is None:
+            return False, ""
+        standard = set(_threshold(rule, thresholds, "list"))
+        if port not in standard:
+            return True, f":{port}"
+        return False, ""
+
+    if check == "domain_labels_gt":
+        host = value.rstrip(".").lower()
+        if not host or _is_ip(host) or "." not in host:
+            return False, ""
+        labels = [seg for seg in host.split(".") if seg]
+        max_labels = _threshold(rule, thresholds)
+        if len(labels) > max_labels:
+            return True, host
+        return False, ""
+
+    if check == "length_gt":
+        max_len = _threshold(rule, thresholds)
+        if len(value) > max_len:
+            return True, f"{len(value)} 字符"
+        return False, ""
+
+    if check == "encoding_ratio_gte":
+        if not value:
+            return False, ""
+        # 每个 %XX 三元组占 3 个字符，按编码字符占总长度的真实比例计算
+        enc_count = len(re.findall(r"%[0-9A-Fa-f]{2}", value))
+        ratio = (enc_count * 3) / max(1, len(value))
+        threshold = _threshold(rule, thresholds)
+        if ratio >= threshold:
+            return True, f"编码占比 {ratio:.0%}"
+        return False, ""
+
+    raise ValueError(f"规则 {rule.get('id', '')} 使用了未支持的 check 类型: {check!r}")
+
+
+def _finding(rule: dict, evidence: str) -> dict:
+    return {
+        "module": "static",
+        "rule_id": rule["id"],
+        "weight": rule.get("weight", 0),
+        "reason": rule.get("reason", ""),
+        "evidence": evidence,
+    }
+
+
+def _unverifiable(reason: str, evidence: str = "") -> dict:
+    return {
+        "module": "static",
+        "rule_id": "UNVERIFIABLE",
+        "weight": 0,
+        "reason": reason,
+        "evidence": evidence,
+    }
+
+
+def detect(parsed: dict, context: dict | None = None) -> list[dict]:
+    """纯文本规则检测，不联网；每条规则独立匹配、独立产出 finding。
+
+    只对 kind=url 的载荷做静态判定；非链接（wifi/tel/vcard/text/unknown）直接返回空。
+    """
+    if not isinstance(parsed, dict) or parsed.get("kind") != "url":
+        return []
+
+    try:
+        rules_doc = _load_rules()
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        return [_unverifiable(f"静态规则库加载失败，未完成静态判定：{exc}")]
+
+    findings: list[dict] = []
+    rules = rules_doc.get("rules", []) or []
+    thresholds = rules_doc.get("thresholds", {}) or {}
+
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("enabled", True) is False:
+            continue
+        rule_id = str(rule.get("id", ""))
+        rule_type = rule.get("type", "regex")
+
+        try:
+            if not rule_id:
+                raise ValueError("规则缺少 id")
+            if rule_type == "regex":
+                text = _field(parsed, rule.get("field", "raw"))
+                if not text:
+                    continue
+                pattern = rule.get("pattern")
+                if not isinstance(pattern, str) or not pattern:
+                    raise ValueError(f"规则 {rule_id} 缺少有效 pattern")
+                m = re.search(pattern, text, re.IGNORECASE)
+                if m:
+                    findings.append(_finding(rule, m.group(0)))
+            elif rule_type == "check":
+                hit, evidence = _check_hit(rule, parsed, thresholds)
+                if hit:
+                    findings.append(_finding(rule, evidence))
+            else:
+                raise ValueError(f"规则 {rule_id} 的 type 不支持: {rule_type!r}")
+        except (re.error, ValueError, KeyError, TypeError) as exc:
+            findings.append(_unverifiable(f"规则 {rule_id} 配置异常，未参与判定：{exc}", rule_id))
+
+    return findings
