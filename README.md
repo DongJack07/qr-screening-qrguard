@@ -39,13 +39,19 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
      git fetch origin
      git checkout -b main origin/main
      （venv 已被 .gitignore 排除，不会冲突）
-4. 建环境装依赖（PowerShell，在项目目录里）：
+4. 配置你自己的 git 身份（必做，推送记录的作者信息以这里为准）：
+   git config --global user.name "你的名字"
+   git config --global user.email "你的邮箱"
+   - 不要用别人的邮箱（尤其不要用队长的）：仓库不保存任何人的身份配置，但复用旧文件夹时
+     可能继承别人机器上的本地配置，身份错了推送记录里就改不掉了；
+   - 跳过这步 git 会直接拒绝提交，不会静默记错作者。
+5. 建环境装依赖（PowerShell，在项目目录里）：
    py -3.13 -m venv venv
    .\venv\Scripts\Activate.ps1
    python -m pip install --only-binary=:all: -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-5. 验收：python -c "import zxingcpp,PIL,yaml,qrcode; print('环境OK')"
+6. 验收：python -c "import zxingcpp,PIL,yaml,qrcode; print('环境OK')"
    输出 环境OK 即合格。
-6. 常见报错：
+7. 常见报错：
    - 提示符没有 (venv) 就敲 python -> 用错解释器，先激活；
    - 激活报"禁止运行脚本" -> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned 后重试；
 
