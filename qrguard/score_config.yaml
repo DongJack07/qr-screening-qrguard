@@ -1,0 +1,41 @@
+# P7 评分配置 —— 主人：A（队长）
+# 本文件只服务 score.py；不动 C 的 rules/rules.yaml 和 F 的 forensic_config.yaml。
+#
+# thresholds: 等级切分（闭区间，与 docs/interfaces.md 第 4 节一致）
+# veto:       一票否决规则。命中任意一条 → level=high 且 score 直接拉满 100，
+#             不再看加权总和。选这三条的理由：
+#             BLACKLIST_HIT                情报源已判定恶意，无讨论空间；
+#             MULTI_CODE_DIFFERENT_DOMAIN  一图多码指向不同注册域 = 明确的码替换/诱导；
+#             MULTI_CODE_OVERLAP           位置框相交 = 明确的叠贴覆盖。
+# page_weights: E(P5) 按契约把落地页特征以 weight=0 标记上交，分值在这里统一收编。
+#               原则：能造成实际提交/下载伤害的 > 只影响判断的 > 弱信号。
+# cap:        非否决情况下加权总和封顶（100 即百分制）。
+
+version: 1
+
+thresholds:
+  safe_max: 24        # 0–24 safe
+  suspicious_max: 59  # 25–59 suspicious，60+ high
+
+veto:
+  - BLACKLIST_HIT
+  - MULTI_CODE_DIFFERENT_DOMAIN
+  - MULTI_CODE_OVERLAP
+
+page_weights:
+  # 直接伤害面：跨域收凭据 / 假冒品牌 / 强推下载
+  CROSS_DOMAIN_FORM: 25
+  BRAND_IMPERSONATION: 25
+  FORCED_DOWNLOAD_LINK: 25
+  PASSWORD_WITHOUT_HTTPS: 20
+  SENSITIVE_FORM_FIELD: 20
+  # 行为诱导与套壳
+  URGENCY_KEYWORD: 10
+  IFRAME_EMBED: 10
+  META_REFRESH: 10
+  JS_LOCATION_REDIRECT: 10
+  # 弱信号
+  BRAND_LANGUAGE_MISMATCH: 5
+  SUSPICIOUS_IMAGE_PATTERN: 5
+
+cap: 100

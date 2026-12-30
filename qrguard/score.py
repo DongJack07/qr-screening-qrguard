@@ -1,13 +1,178 @@
 # -*- coding: utf-8 -*-
 """P7 评分 —— 主人：A（队长）
 契约见 docs/interfaces.md 第 4 节。
+
+规则
+----
+* 加权累加：findings 自带 weight（static/net/forensic 已填）；page 模块按契约
+  上交 weight=0 的标记，分值由 score_config.yaml 的 page_weights 收编。
+* 一票否决：score_config.yaml 的 veto 清单命中任意一条 → level=high、score=100。
+* 封顶：非否决情况总分封顶 cap（默认 100）。
+* UNVERIFIABLE（查不了）不加分，但逐条收进输出的 unverifiable 明细；
+  score=0 且存在 UNVERIFIABLE → level=unknown（查不了 ≠ 安全）。
+* reasons 每条都能对回某条输入 finding（module + rule_id + reason + evidence），
+  不凭空生成。
+* 容错：缺键 / weight 非数值 / 未知结构不抛异常，按 0 分计入并保留 reason。
 """
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+_CONFIG_PATH = Path(__file__).resolve().parent / "score_config.yaml"
+
+_DEFAULTS: dict = {
+    "version": 1,
+    "thresholds": {"safe_max": 24, "suspicious_max": 59},
+    "veto": [
+        "BLACKLIST_HIT",
+        "MULTI_CODE_DIFFERENT_DOMAIN",
+        "MULTI_CODE_OVERLAP",
+    ],
+    "page_weights": {
+        "CROSS_DOMAIN_FORM": 25,
+        "BRAND_IMPERSONATION": 25,
+        "FORCED_DOWNLOAD_LINK": 25,
+        "PASSWORD_WITHOUT_HTTPS": 20,
+        "SENSITIVE_FORM_FIELD": 20,
+        "URGENCY_KEYWORD": 10,
+        "IFRAME_EMBED": 10,
+        "META_REFRESH": 10,
+        "JS_LOCATION_REDIRECT": 10,
+        "BRAND_LANGUAGE_MISMATCH": 5,
+        "SUSPICIOUS_IMAGE_PATTERN": 5,
+    },
+    "cap": 100,
+}
+
+
+def _load_config() -> dict:
+    """读 score_config.yaml；失败或缺键时回退内置默认值（评分永远不裸奔）。"""
+    cfg = {
+        "thresholds": dict(_DEFAULTS["thresholds"]),
+        "veto": list(_DEFAULTS["veto"]),
+        "page_weights": dict(_DEFAULTS["page_weights"]),
+        "cap": _DEFAULTS["cap"],
+    }
+    try:
+        data = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return cfg
+    if not isinstance(data, dict):
+        return cfg
+    th = data.get("thresholds")
+    if isinstance(th, dict):
+        for key in ("safe_max", "suspicious_max"):
+            if isinstance(th.get(key), (int, float)):
+                cfg["thresholds"][key] = int(th[key])
+    if isinstance(data.get("veto"), list):
+        cfg["veto"] = [str(x) for x in data["veto"] if str(x).strip()]
+    pw = data.get("page_weights")
+    if isinstance(pw, dict):
+        for rid, w in pw.items():
+            if isinstance(w, (int, float)):
+                cfg["page_weights"][str(rid)] = int(w)
+    if isinstance(data.get("cap"), (int, float)) and data["cap"] > 0:
+        cfg["cap"] = int(data["cap"])
+    return cfg
+
+
+def _as_weight(value: object) -> int:
+    """weight 容错：非数值一律按 0，绝不抛。"""
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _normalize(findings: list, page_weights: dict) -> tuple[list, list]:
+    """拆出 UNVERIFIABLE，补 page 标记分值，按 (module, rule_id, evidence) 去重。
+
+    返回 (weighted_findings, unverifiable_findings)，均保留原始字段。
+    """
+    seen: set = set()
+    weighted: list = []
+    unverifiable: list = []
+    for item in findings:
+        if not isinstance(item, dict):
+            continue
+        rule_id = str(item.get("rule_id") or "")
+        if not rule_id:
+            continue
+        module = str(item.get("module") or "")
+        evidence = str(item.get("evidence") or "")
+        if rule_id == "UNVERIFIABLE":
+            unverifiable.append(
+                {
+                    "module": module,
+                    "rule_id": rule_id,
+                    "weight": 0,
+                    "reason": str(item.get("reason") or ""),
+                    "evidence": evidence,
+                }
+            )
+            continue
+        key = (module, rule_id, evidence)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = dict(item)
+        entry["module"] = module
+        entry["rule_id"] = rule_id
+        w = _as_weight(item.get("weight"))
+        # page 模块按契约上交 weight=0 标记 → 用配置表收编分值
+        if w == 0 and module == "page" and rule_id in page_weights:
+            w = _as_weight(page_weights[rule_id])
+        entry["weight"] = w
+        weighted.append(entry)
+    return weighted, unverifiable
 
 
 def score(findings: list) -> dict:
-    """findings -> 分数 + 等级 + 理由。TODO(A): 实现 P7。
+    """findings -> 分数 + 等级 + 理由。契约见 docs/interfaces.md 第 4 节。"""
+    if not isinstance(findings, list):
+        findings = []
+    cfg = _load_config()
+    th = cfg["thresholds"]
+    veto_set = set(cfg["veto"])
+    cap = cfg["cap"]
 
-    要求：加权累加 + 一票否决；阈值 0–24 safe / 25–59 suspicious / 60+ high；
-    每条 reason 能对回某条 finding；UNVERIFIABLE 不加分但要在结论里提示。
-    """
-    raise NotImplementedError("P7 未实现：主人 A")
+    weighted, unverifiable = _normalize(findings, cfg["page_weights"])
+
+    reasons = [
+        {
+            "module": f.get("module", ""),
+            "rule_id": f["rule_id"],
+            "weight": f["weight"],
+            "reason": str(f.get("reason") or ""),
+            "evidence": str(f.get("evidence") or ""),
+        }
+        for f in weighted
+    ]
+    # 分数高优先展示，同分按规则名稳定排序
+    reasons.sort(key=lambda r: (-r["weight"], r["rule_id"]))
+
+    veto_hits = [r["rule_id"] for r in reasons if r["rule_id"] in veto_set]
+    if veto_hits:
+        level = "high"
+        total = cap
+    else:
+        total = sum(r["weight"] for r in reasons)
+        if total > cap:
+            total = cap
+        if total <= th["safe_max"]:
+            # 查不了 ≠ 安全：没有任何正向证据但存在查不了的项，不给 safe
+            level = "unknown" if unverifiable else "safe"
+        elif total <= th["suspicious_max"]:
+            level = "suspicious"
+        else:
+            level = "high"
+
+    return {
+        "score": total,
+        "level": level,
+        "veto": veto_hits[0] if veto_hits else None,
+        "reasons": reasons,
+        "unverifiable": unverifiable,
+    }

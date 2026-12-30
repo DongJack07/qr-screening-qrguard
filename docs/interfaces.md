@@ -74,15 +74,26 @@
 {
   "score": 82,
   "level": "high",
+  "veto": "BLACKLIST_HIT",
   "reasons": [
-    {"rule_id": "SHORT_LINK", "weight": 30, "reason": "短链，跳转到未知域名"}
+    {"rule_id": "SHORT_LINK", "module": "static", "weight": 30,
+     "reason": "短链，跳转到未知域名", "evidence": "bit.ly/3xY9k2p"}
+  ],
+  "unverifiable": [
+    {"module": "net", "rule_id": "UNVERIFIABLE", "weight": 0,
+     "reason": "严格模式零出站", "evidence": "channel"}
   ]
 }
 ```
 
 - `level` 取值：`safe(0–24) | suspicious(25–59) | high(60+) | unknown`。
-- 一票否决项命中时直接 `high`，score 拉到 100。
+- 一票否决项命中时直接 `high`，score 拉到 100。否决清单在 `qrguard/score_config.yaml` 的 `veto`。
 - 每条 reason 必须能对回某条 finding，不许凭空生成。
+- **2026-12-30 加字段（队长已批准，群里已说）**：`veto`（命中的否决规则 id，未命中为 null）；
+  `unverifiable`（UNVERIFIABLE 明细列表，不计分但要展示）；reasons 条目的 `module`/`evidence`。
+- **unknown 语义**：score=0 且存在 UNVERIFIABLE 时 level=unknown（查不了 ≠ 安全）；
+  score=0 且无 UNVERIFIABLE 才是 safe。
+- page 模块的 weight=0 特征标记由 P7 按 `score_config.yaml` 的 `page_weights` 收编分值。
 
 ## 5. 全队规矩
 
