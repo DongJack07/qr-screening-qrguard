@@ -150,6 +150,21 @@ samples:
     expect_rules: [LOGO_EC_INCONSISTENT]
     tags: [forensic, d5c]
 
+  # ========== 可信名单 / 应用 URI（微信等官方来源应判安全而不是 unknown） ==========
+  - id: s21_wechat_card
+    title: 微信个人名片二维码（可信域名）
+    image: {kind: qr, payload: "https://u.wechat.com/EaBcDeFgHiJkLmN"}
+    expect_rules: []
+    expect_level: safe
+    tags: [benign, trusted]
+
+  - id: s22_wechat_official_account
+    title: 微信公众号码（应用 URI，串里含 account 会误碰敏感词）
+    image: {kind: qr, payload: "weixin://dl/officialaccounts?username=gh_1234567890"}
+    expect_rules: []
+    expect_level: safe
+    tags: [benign, trusted, non-http]
+
   # ========== 联网特征（默认跳过） ==========
   - id: s19_redirect_chain
     title: 多跳跳转链（需联网）

@@ -91,6 +91,8 @@ def _normalize(result) -> dict:
             "weight": _to_int(x.get("weight")),
             "reason": str(x.get("reason") or ""),
             "evidence": str(x.get("evidence") or ""),
+            "exempt": bool(x.get("exempt")),
+            "applicable": bool(x.get("applicable", True)),
         }
 
     reasons = [_entry(x) for x in (r.get("reasons") or []) if isinstance(x, dict)]
@@ -99,6 +101,7 @@ def _normalize(result) -> dict:
         "score": _to_int(r.get("score")),
         "level": level,
         "veto": str(r["veto"]) if r.get("veto") else None,
+        "trusted": bool(r.get("trusted")),
         "reasons": reasons,
         "unverifiable": unverifiable,
     }
@@ -115,12 +118,15 @@ def _render_text(data: dict) -> str:
         sub,
         f" 评分: {data['score']}    等级: {_LEVEL_LABEL[data['level']]}({data['level']})"
         + (f"    一票否决: {data['veto']}" if data["veto"] else ""),
-        "",
     ]
+    if data.get("trusted"):
+        lines.append(" 可信来源: 是（官方域名/应用 URI，弱信号与未完成检查已豁免）")
+    lines.append("")
     if data["reasons"]:
         lines.append(f"[命中理由] 共 {len(data['reasons'])} 条（按权重排序）")
         for r in data["reasons"]:
-            lines.append(f"  ! [{r['weight']:>3}] {r['rule_id']} ({r['module']})")
+            mark = "（已豁免）" if r.get("exempt") else ""
+            lines.append(f"  ! [{r['weight']:>3}] {r['rule_id']} ({r['module']}){mark}")
             if r["reason"]:
                 lines.append(f"      {r['reason']}")
             if r["evidence"]:
@@ -128,13 +134,20 @@ def _render_text(data: dict) -> str:
     else:
         lines.append("[命中理由] 无")
     lines.append("")
-    if data["unverifiable"]:
-        lines.append(f"[未完成的检查] 共 {len(data['unverifiable'])} 条（查不了 ≠ 安全）")
-        for u in data["unverifiable"]:
+    blocked = [u for u in data["unverifiable"] if u.get("applicable", True)]
+    skipped = [u for u in data["unverifiable"] if not u.get("applicable", True)]
+    if blocked:
+        lines.append(f"[未完成的检查] 共 {len(blocked)} 条（查不了 ≠ 安全）")
+        for u in blocked:
             lines.append(f"  ? [{u['module']}] {u['reason'] or '未完成'}"
                          + (f" | {u['evidence']}" if u["evidence"] else ""))
     else:
         lines.append("[未完成的检查] 无")
+    if skipped:
+        lines.append(f"[不适用] 共 {len(skipped)} 条（该维度对本次内容不适用）")
+        for u in skipped:
+            lines.append(f"  - [{u['module']}] {u['reason'] or '不适用'}"
+                         + (f" | {u['evidence']}" if u["evidence"] else ""))
     lines += [
         "",
         f"结论: {_LEVEL_LABEL[data['level']]} —— {_LEVEL_ADVICE[data['level']]}",
@@ -166,6 +179,7 @@ def _render_html(data: dict) -> str:
             f"<td>{_e(r['module'])}</td>"
             f"<td>{_e(r['reason'])}</td>"
             f"<td class='ev'>{_e(r['evidence'])}</td>"
+            f"<td>{'已豁免' if r.get('exempt') else ''}</td>"
             "</tr>"
         )
     unv_rows = []
@@ -179,6 +193,10 @@ def _render_html(data: dict) -> str:
         )
     veto_html = (
         f"<p class='veto'>一票否决命中：<code>{_e(data['veto'])}</code></p>" if data["veto"] else ""
+    )
+    trusted_html = (
+        "<p class='trusted'>可信来源：官方域名 / 应用 URI（弱信号与未完成检查已豁免）</p>"
+        if data.get("trusted") else ""
     )
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -206,6 +224,7 @@ td.w {{ text-align: right; font-weight: 700; white-space: nowrap; }}
 td.ev, .ev {{ word-break: break-all; color: #555; }}
 code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 .veto {{ color: #c62828; font-weight: 700; }}
+.trusted {{ color: #2e7d32; font-weight: 700; }}
 .advice {{ padding: 12px 16px; background: #fff8e1; border-left: 4px solid #f9a825;
   border-radius: 4px; }}
 .note {{ color: #888; font-size: 12px; }}
@@ -218,10 +237,11 @@ code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
   <div><span class="badge lv-{level}">{_e(_LEVEL_LABEL[level])}（{_e(level)}）</span></div>
 </div>
 {veto_html}
+{trusted_html}
 <h2>命中理由（共 {len(data['reasons'])} 条）</h2>
 <table>
-<tr><th>权重</th><th>规则</th><th>模块</th><th>理由</th><th>证据</th></tr>
-{''.join(rows) if rows else "<tr><td colspan='5'>无</td></tr>"}
+<tr><th>权重</th><th>规则</th><th>模块</th><th>理由</th><th>证据</th><th>豁免</th></tr>
+{''.join(rows) if rows else "<tr><td colspan='6'>无</td></tr>"}
 </table>
 <h2>未完成的检查（查不了 ≠ 安全，共 {len(data['unverifiable'])} 条）</h2>
 <table>

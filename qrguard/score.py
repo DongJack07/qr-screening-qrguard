@@ -10,6 +10,10 @@
 * 封顶：非否决情况总分封顶 cap（默认 100）。
 * UNVERIFIABLE（查不了）不加分，但逐条收进输出的 unverifiable 明细；
   score=0 且存在 UNVERIFIABLE → level=unknown（查不了 ≠ 安全）。
+  **两条例外**（2026-12-30 增补）：
+  1. 该维度对本内容"不适用"（如 weixin:// 这类应用 URI 没有落地页可查）→ 不推 unknown；
+  2. 命中可信名单（score_config.yaml 的 trusted_domains / trusted_schemes）→ 不推 unknown，
+     并豁免低于 trusted_min_weight 的弱信号（敏感词误报等）。否决项与强信号照常生效。
 * reasons 每条都能对回某条输入 finding（module + rule_id + reason + evidence），
   不凭空生成。
 * 容错：缺键 / weight 非数值 / 未知结构不抛异常，按 0 分计入并保留 reason。
@@ -44,6 +48,9 @@ _DEFAULTS: dict = {
         "SUSPICIOUS_IMAGE_PATTERN": 5,
     },
     "cap": 100,
+    "trusted_domains": [],
+    "trusted_schemes": [],
+    "trusted_min_weight": 25,
 }
 
 
@@ -54,6 +61,9 @@ def _load_config() -> dict:
         "veto": list(_DEFAULTS["veto"]),
         "page_weights": dict(_DEFAULTS["page_weights"]),
         "cap": _DEFAULTS["cap"],
+        "trusted_domains": list(_DEFAULTS["trusted_domains"]),
+        "trusted_schemes": list(_DEFAULTS["trusted_schemes"]),
+        "trusted_min_weight": _DEFAULTS["trusted_min_weight"],
     }
     try:
         data = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -75,6 +85,12 @@ def _load_config() -> dict:
                 cfg["page_weights"][str(rid)] = int(w)
     if isinstance(data.get("cap"), (int, float)) and data["cap"] > 0:
         cfg["cap"] = int(data["cap"])
+    for key in ("trusted_domains", "trusted_schemes"):
+        val = data.get(key)
+        if isinstance(val, list):
+            cfg[key] = [str(x).strip().lower() for x in val if str(x).strip()]
+    if isinstance(data.get("trusted_min_weight"), (int, float)):
+        cfg["trusted_min_weight"] = int(data["trusted_min_weight"])
     return cfg
 
 
@@ -129,8 +145,62 @@ def _normalize(findings: list, page_weights: dict) -> tuple[list, list]:
     return weighted, unverifiable
 
 
-def score(findings: list) -> dict:
-    """findings -> 分数 + 等级 + 理由。契约见 docs/interfaces.md 第 4 节。"""
+def _parsed_list(context) -> list:
+    """从 context 里取出每个码的 parse 结果（__main__ 传入 parsed 列表）。"""
+    out: list = []
+    if isinstance(context, dict):
+        seq = context.get("parsed")
+        if isinstance(seq, dict):
+            seq = [seq]
+        if isinstance(seq, list):
+            for item in seq:
+                if isinstance(item, dict):
+                    out.append(item)
+    return out
+
+
+def _scheme_of(parsed: dict) -> str:
+    return str(parsed.get("scheme") or "").strip().lower()
+
+
+def _host_of(parsed: dict) -> str:
+    host = str(parsed.get("registered_domain") or parsed.get("host") or "").strip().lower().rstrip(".")
+    return host
+
+
+def _is_trusted(parsed_list: list, cfg: dict) -> bool:
+    """全部码都在可信名单里才算可信（一张图里有可疑码就不能整体豁免）。"""
+    if not parsed_list:
+        return False
+    domains = set(cfg.get("trusted_domains") or [])
+    schemes = set(cfg.get("trusted_schemes") or [])
+    for parsed in parsed_list:
+        scheme = _scheme_of(parsed)
+        if scheme and scheme in schemes:
+            continue
+        host = _host_of(parsed)
+        if host and any(host == d or host.endswith("." + d) for d in domains):
+            continue
+        return False
+    return True
+
+
+def _all_non_http(parsed_list: list) -> bool:
+    """全部码都不是 http/https → 联网取证与落地页分析对本内容"不适用"。"""
+    if not parsed_list:
+        return False
+    for parsed in parsed_list:
+        if _scheme_of(parsed) in ("http", "https"):
+            return False
+    return True
+
+
+def score(findings: list, context: dict | None = None) -> dict:
+    """findings -> 分数 + 等级 + 理由。契约见 docs/interfaces.md 第 4 节。
+
+    context（可选，A 层自用）：{"parsed": [parse 输出, ...]}，用于可信名单与
+    "该维度不适用"的判定。缺省时行为与契约原义一致（查不了 → unknown）。
+    """
     if not isinstance(findings, list):
         findings = []
     cfg = _load_config()
@@ -138,32 +208,55 @@ def score(findings: list) -> dict:
     veto_set = set(cfg["veto"])
     cap = cfg["cap"]
 
+    parsed_list = _parsed_list(context)
+    trusted = _is_trusted(parsed_list, cfg)
+    non_http_only = _all_non_http(parsed_list)
+    trusted_min = cfg["trusted_min_weight"]
+
     weighted, unverifiable = _normalize(findings, cfg["page_weights"])
 
-    reasons = [
-        {
-            "module": f.get("module", ""),
-            "rule_id": f["rule_id"],
-            "weight": f["weight"],
-            "reason": str(f.get("reason") or ""),
-            "evidence": str(f.get("evidence") or ""),
-        }
-        for f in weighted
-    ]
-    # 分数高优先展示，同分按规则名稳定排序
-    reasons.sort(key=lambda r: (-r["weight"], r["rule_id"]))
+    # 区分"查不了"与"该维度不适用"：内容全都不是 http/https 时，net/page 无从查起
+    for u in unverifiable:
+        u["applicable"] = not (non_http_only and u.get("module") in ("net", "page"))
+
+    # 可信豁免：只豁免弱信号；强信号（>= trusted_min_weight）与否决项照常计分
+    exempt_ids: set = set()
+    if trusted:
+        for idx, entry in enumerate(weighted):
+            if entry["weight"] < trusted_min:
+                exempt_ids.add(idx)
+
+    reasons = []
+    for idx, f in enumerate(weighted):
+        reasons.append(
+            {
+                "module": f.get("module", ""),
+                "rule_id": f["rule_id"],
+                "weight": f["weight"],
+                "reason": str(f.get("reason") or ""),
+                "evidence": str(f.get("evidence") or ""),
+                "exempt": idx in exempt_ids,
+            }
+        )
+    # 分数高优先展示，同分按规则名稳定排序；已豁免的排最后
+    reasons.sort(key=lambda r: (r["exempt"], -r["weight"], r["rule_id"]))
 
     veto_hits = [r["rule_id"] for r in reasons if r["rule_id"] in veto_set]
     if veto_hits:
         level = "high"
         total = cap
     else:
-        total = sum(r["weight"] for r in reasons)
+        total = sum(r["weight"] for r in reasons if not r["exempt"])
         if total > cap:
             total = cap
         if total <= th["safe_max"]:
-            # 查不了 ≠ 安全：没有任何正向证据但存在查不了的项，不给 safe
-            level = "unknown" if unverifiable else "safe"
+            # 查不了 ≠ 安全：没有任何正向证据但有"适用却查不了"的项 → unknown。
+            # 不适用（纯应用 URI）或命中可信名单时，不推 unknown。
+            blocking = [u for u in unverifiable if u.get("applicable", True)]
+            if blocking and not trusted:
+                level = "unknown"
+            else:
+                level = "safe"
         elif total <= th["suspicious_max"]:
             level = "suspicious"
         else:
@@ -173,6 +266,7 @@ def score(findings: list) -> dict:
         "score": total,
         "level": level,
         "veto": veto_hits[0] if veto_hits else None,
+        "trusted": trusted,
         "reasons": reasons,
         "unverifiable": unverifiable,
     }

@@ -116,6 +116,7 @@ def run_sample(sample: dict, workdir: Path, include_net: bool) -> dict:
 
     context = {"image_path": str(img_path), "codes": codes}
     findings: list = []
+    parsed_list: list = []
     seen_texts: set = set()
     for code in codes:
         text = code["text"]
@@ -123,6 +124,7 @@ def run_sample(sample: dict, workdir: Path, include_net: bool) -> dict:
             continue
         seen_texts.add(text)
         parsed = parse.parse_payload(text)
+        parsed_list.append(parsed)
         findings.extend(static.detect(parsed, context))
         if include_net:
             findings.extend(net.detect(parsed, context))
@@ -130,7 +132,7 @@ def run_sample(sample: dict, workdir: Path, include_net: bool) -> dict:
     first_parsed = parse.parse_payload(codes[0]["text"])
     findings.extend(forensic.detect(first_parsed, context))
 
-    result = score.score(findings)
+    result = score.score(findings, {"parsed": parsed_list})
     hit_ids = {f["rule_id"] for f in findings if isinstance(f, dict)}
     expected = list(sample.get("expect_rules") or [])
     missing = [r for r in expected if r not in hit_ids]

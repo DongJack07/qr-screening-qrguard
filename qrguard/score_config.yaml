@@ -10,6 +10,19 @@
 # page_weights: E(P5) 按契约把落地页特征以 weight=0 标记上交，分值在这里统一收编。
 #               原则：能造成实际提交/下载伤害的 > 只影响判断的 > 弱信号。
 # cap:        非否决情况下加权总和封顶（100 即百分制）。
+#
+# trusted_*: 可信名单——用来解决"合法二维码却显示 unknown"的问题（微信个人名片、
+#            支付宝收款码这类官方域名/应用 URI）。
+#   trusted_domains  按注册域匹配（例：wechat.com 覆盖 u.wechat.com / mp.weixin.qq.com 不覆盖，
+#                    mp.weixin.qq.com 属 qq.com，需单独列出）；子域自动包含。
+#   trusted_schemes  应用 URI scheme（weixin://、alipay:// 这类没有落地页可查的）。
+#   trusted_min_weight  可信豁免的权重上限：低于该权重的信号（敏感词误报等）不计分；
+#                    高于等于它的强信号（@ 陷阱、IP 直连、黑名单…）照常计分照常否决，
+#                    可信名单不会把恶意链接洗白。
+#            命中可信名单时：UNVERIFIABLE 不再把等级推成 unknown（联网没做≠有风险）。
+#
+# 注意：可信名单是"降低误报/提升可用性"的兜底，不替代联网取证；
+#       要拿到完整结论仍应配置代理或隔离环境。
 
 version: 1
 
@@ -21,6 +34,27 @@ veto:
   - BLACKLIST_HIT
   - MULTI_CODE_DIFFERENT_DOMAIN
   - MULTI_CODE_OVERLAP
+
+trusted_domains:
+  - wechat.com        # 微信个人名片 u.wechat.com
+  - weixin.qq.com     # 公众号 / 小程序页面
+  - qq.com            # 腾讯系账号页
+  - alipay.com
+  - alipay.net
+  - unionpay.com
+  - tencent.com
+
+trusted_schemes:
+  - weixin
+  - wechat
+  - wechatpay
+  - alipay
+  - alipays
+  - unionpay
+  - tel
+  - sms
+
+trusted_min_weight: 25
 
 page_weights:
   # 直接伤害面：跨域收凭据 / 假冒品牌 / 强推下载

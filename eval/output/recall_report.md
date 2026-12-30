@@ -1,6 +1,6 @@
 # P8 召回率报告
 
-- 样本总数：20（评测 18，通过 18，失败 0，联网跳过 2）
+- 样本总数：22（评测 20，通过 20，失败 0，联网跳过 2）
 - 样本通过率：100.0%
 - 联网样本：默认跳过（net/page 召回由 D/E mock 套件背书）
 
@@ -47,6 +47,8 @@
 | s16_multi_code_overlap | ✅ | 100/high | MULTI_CODE_OVERLAP, QUIET_ZONE_MISSING | - | QUIET_ZONE_MISSING |
 | s17_quiet_zone_missing | ✅ | 10/safe | QUIET_ZONE_MISSING | - | - |
 | s18_logo_ec_inconsistent | ✅ | 60/high | LOGO_EC_INCONSISTENT, LOGO_OCCLUSION_DETECTED, SENSITIVE_KEYWORD | - | LOGO_OCCLUSION_DETECTED, SENSITIVE_KEYWORD |
+| s21_wechat_card | ✅ | 0/safe | - | - | - |
+| s22_wechat_official_account | ✅ | 0/safe | SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
 | s19_redirect_chain | 跳过(需联网) | - | - | - | - |
 | s20_phishing_page | 跳过(需联网) | - | - | - | - |
 

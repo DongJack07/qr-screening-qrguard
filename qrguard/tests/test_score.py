@@ -125,6 +125,85 @@ class TestPageWeights(unittest.TestCase):
         self.assertEqual(r["level"], "safe")
 
 
+class TestTrustedAndApplicability(unittest.TestCase):
+    """可信名单 + "不适用"语义（2026-12-30 增补）。"""
+
+    WECHAT = {"kind": "url", "scheme": "https", "host": "u.wechat.com",
+              "registered_domain": "wechat.com", "raw": "https://u.wechat.com/x"}
+    WECHAT_URI = {"kind": "url", "scheme": "weixin", "host": "dl",
+                  "registered_domain": "dl", "raw": "weixin://dl/officialaccounts"}
+    EVIL = {"kind": "url", "scheme": "https", "host": "evil.cn",
+            "registered_domain": "evil.cn", "raw": "https://evil.cn/x"}
+    UNVER = finding("net", "UNVERIFIABLE", 0, "严格模式零出站")
+
+    def test_trusted_domain_not_unknown(self):
+        """可信域名：联网没查成也不该给 unknown。"""
+        r = score([self.UNVER], {"parsed": [self.WECHAT]})
+        self.assertTrue(r["trusted"])
+        self.assertEqual(r["level"], "safe")
+        self.assertEqual(r["score"], 0)
+
+    def test_trusted_app_scheme_not_unknown(self):
+        r = score([self.UNVER], {"parsed": [self.WECHAT_URI]})
+        self.assertTrue(r["trusted"])
+        self.assertEqual(r["level"], "safe")
+
+    def test_untrusted_still_unknown(self):
+        """不在名单里的域名维持原语义：查不了 → unknown。"""
+        r = score([self.UNVER], {"parsed": [self.EVIL]})
+        self.assertFalse(r["trusted"])
+        self.assertEqual(r["level"], "unknown")
+
+    def test_trusted_exempts_weak_signal(self):
+        """可信时豁免低于阈值的弱信号（敏感词误报），但理由仍可追溯。"""
+        weak = finding("static", "SENSITIVE_KEYWORD", 15, "URL 含敏感词", "account")
+        r = score([weak], {"parsed": [self.WECHAT_URI]})
+        self.assertEqual(r["score"], 0)
+        self.assertEqual(r["level"], "safe")
+        self.assertEqual(len(r["reasons"]), 1)
+        self.assertTrue(r["reasons"][0]["exempt"])
+
+    def test_trusted_does_not_exempt_strong_signal(self):
+        """强信号照常计分——可信名单不能把恶意链接洗白。"""
+        strong = finding("static", "AT_TRAP", 30, "@ 陷阱", "hxxp://bank@evil.cn")
+        r = score([strong], {"parsed": [self.WECHAT]})
+        self.assertEqual(r["score"], 30)
+        self.assertEqual(r["level"], "suspicious")
+        self.assertFalse(r["reasons"][0]["exempt"])
+
+    def test_trusted_does_not_exempt_veto(self):
+        veto_hit = finding("net", "BLACKLIST_HIT", 50, "情报黑名单", "x")
+        r = score([veto_hit], {"parsed": [self.WECHAT]})
+        self.assertEqual(r["level"], "high")
+        self.assertEqual(r["score"], 100)
+        self.assertEqual(r["veto"], "BLACKLIST_HIT")
+
+    def test_mixed_codes_not_trusted(self):
+        """一图两码，只要有一个不可信就不能整体豁免。"""
+        r = score([self.UNVER], {"parsed": [self.WECHAT, self.EVIL]})
+        self.assertFalse(r["trusted"])
+        self.assertEqual(r["level"], "unknown")
+
+    def test_non_http_content_marks_net_page_not_applicable(self):
+        """内容全是非 http 应用 URI 时，net/page 的未完成属于"不适用"。"""
+        r = score([
+            finding("net", "UNVERIFIABLE", 0, "scheme=weixin 非 http/https"),
+            finding("page", "UNVERIFIABLE", 0, "未取得落地页地址"),
+        ], {"parsed": [self.WECHAT_URI]})
+        self.assertEqual(r["level"], "safe")
+        self.assertTrue(all(not u["applicable"] for u in r["unverifiable"]))
+
+    def test_http_content_keeps_unverifiable_applicable(self):
+        r = score([self.UNVER], {"parsed": [self.EVIL]})
+        self.assertTrue(r["unverifiable"][0]["applicable"])
+
+    def test_no_context_keeps_original_semantics(self):
+        """不传 context 时行为不变：查不了 → unknown。"""
+        r = score([self.UNVER])
+        self.assertEqual(r["level"], "unknown")
+        self.assertFalse(r["trusted"])
+
+
 class TestRobustness(unittest.TestCase):
     def test_dedup_same_key(self):
         """同 module+rule_id+evidence 去重；同规则不同证据保留。"""

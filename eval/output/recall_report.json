@@ -1,8 +1,8 @@
 {
   "summary": {
-    "total": 20,
-    "evaluated": 18,
-    "passed": 18,
+    "total": 22,
+    "evaluated": 20,
+    "passed": 20,
     "failed": 0,
     "skipped_net": 2,
     "overall_sample_pass_rate": 1.0
@@ -378,6 +378,34 @@
       ],
       "level_note": "",
       "unverifiable_count": 0
+    },
+    {
+      "id": "s21_wechat_card",
+      "title": "微信个人名片二维码（可信域名）",
+      "status": "pass",
+      "score": 0,
+      "level": "safe",
+      "hit": [],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s22_wechat_official_account",
+      "title": "微信公众号码（应用 URI，串里含 account 会误碰敏感词）",
+      "status": "pass",
+      "score": 0,
+      "level": "safe",
+      "hit": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 1
     },
     {
       "id": "s19_redirect_chain",

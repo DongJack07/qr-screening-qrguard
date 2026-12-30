@@ -26,6 +26,7 @@ def main() -> int:
     try:
         decoded = stages[0][1]()
         findings = []
+        parsed_list = []
         # 相同 text 的码只检一次：避免 net 预算被重复放大、score 层重复计分
         seen_texts: set = set()
         for text_code in decoded["codes"]:
@@ -34,10 +35,11 @@ def main() -> int:
                 continue
             seen_texts.add(text)
             parsed = parse.parse_payload(text)
+            parsed_list.append(parsed)
             context = {"image_path": args.image, "codes": decoded["codes"]}
             for mod in (static, net, page, forensic):
                 findings.extend(mod.detect(parsed, context))
-        result = score.score(findings)
+        result = score.score(findings, {"parsed": parsed_list})
         fmt = "html" if args.html else ("json" if args.json else "text")
         output = report.render(result, fmt)
         if args.out:

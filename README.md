@@ -78,6 +78,16 @@ net 模块默认严格模式（本机零出站），联网取证需在隔离环�
 * `qrguard/score_config.yaml`：等级阈值、一票否决清单、落地页特征权重（改权重只动这里）。
 * `python -m qrguard.tests.test_score` / `test_report`：评分与报告回归。
 
+### 可信名单（微信等官方来源不再显示 unknown）
+
+`score_config.yaml` 里的 `trusted_domains` / `trusted_schemes` 是官方来源白名单：
+
+- 命中可信名单 → 不再因为"联网取证没做"被判 unknown，弱信号（如 officialaccounts 里的
+  `account` 碰敏感词）会被豁免并标注"已豁免"；
+- **强信号与否决项不豁免**：@ 陷阱、IP 直连、黑名单命中照常计分，可信名单不会洗白恶意链接；
+- 只豁免"不适用"的维度（`weixin://` 这类应用 URI 没有落地页可查）；
+- 想加自己公司的官方域名，直接往 `trusted_domains` 里加一行。
+
 ## 召回率回归（P8，A 维护）
 
     python eval/run_eval.py                # 离线样本集，18 样本全链路核对
