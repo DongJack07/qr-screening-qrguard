@@ -18,6 +18,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import yaml
 
@@ -32,6 +33,9 @@ _SEGMENT_RE = re.compile(
 
 # 百分号编码三元组（只取两位十六进制，便于判断解码后的字节是不是 ASCII）
 _ENCODED_BYTE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+
+# 一次性令牌值的字符集：hex / base64url / 常见签名串
+_TOKEN_VALUE_RE = re.compile(r"^[A-Za-z0-9_\-.=+/]+$")
 
 # 懒加载 + 按文件修改时间失效：避免每次扫码读盘，也便于测试动态改 YAML
 _rules_cache: dict | None = None
@@ -160,11 +164,73 @@ def _effective_port(parsed: dict) -> int | None:
 # ---------- 通用检查器：按检查类型分派，绝不按具体 rule_id 分支 ----------
 
 
-def _check_hit(rule: dict, parsed: dict, thresholds: dict) -> tuple[bool, str]:
+def _looks_like_one_time_token(value: str, min_len: int, min_distinct: int) -> bool:
+    """参数值是否像一次性随机令牌。
+
+    判据：长度够 + 字符集像随机串 + 不同字符数够多。
+    最后一条用来排除 `token=AAAAAAAAAAAAAAAAAAAAAAAA` 这类占位/填充串。
+    """
+    if len(value) < min_len or not _TOKEN_VALUE_RE.match(value):
+        return False
+    return len(set(value.lower())) >= min_distinct
+
+
+def _check_login_grant_token(parsed: dict, thresholds: dict, lists: dict) -> tuple[bool, str]:
+    """登录/授权令牌码：端点像登录授权 + 参数里有一次性令牌，两者同时满足才命中。
+
+    2026-12-30 队长授权：登录授权码的风险模型跟普通链接不一样——它指向的站点
+    可能完全正常（passport2.chaoxing.com 是真的学习通），风险在于"扫它等于把
+    账号登录权交给对方"，取决于扫码人是不是被骗着扫的。所以这类码要单独识别并计分，
+    而不是靠"敏感词 + 编码占比"这类通用规则误伤出来。
+
+    单一条件不命中，避免误伤：
+      - 只有 /login 没有令牌参数 → 普通登录页链接，不判
+      - 只有令牌参数没有登录端点 → 普通带 token 的分享链接，不判
+    """
+    raw = _field(parsed, "raw")
+    if not raw:
+        return False, ""
+    m = _SEGMENT_RE.match(raw)
+    if not m:
+        return False, ""
+    authority = (m.group("authority") or "").lower()
+    rest = m.group("rest") or ""
+
+    endpoint_words = [str(w).lower() for w in (lists.get("login_endpoint_words") or []) if w]
+    token_params = {str(p).lower() for p in (lists.get("login_token_params") or []) if p}
+    if not endpoint_words or not token_params:
+        return False, ""
+
+    endpoint_hit = next((w for w in endpoint_words if w in authority or w in rest.lower()), "")
+    if not endpoint_hit:
+        return False, ""
+
+    try:
+        query = urlsplit(raw).query
+    except ValueError:
+        return False, ""
+    if not query:
+        return False, ""
+
+    min_len = int(thresholds.get("login_token_min_length", 16))
+    min_distinct = int(thresholds.get("login_token_min_distinct_chars", 8))
+    for name, value in parse_qsl(query, keep_blank_values=False):
+        if name.lower() not in token_params:
+            continue
+        if _looks_like_one_time_token(value, min_len, min_distinct):
+            masked = value[:6] + "…" + value[-4:] if len(value) > 12 else value[:6] + "…"
+            return True, f"端点词={endpoint_hit}；令牌参数 {name}={masked}（{len(value)} 字符）"
+    return False, ""
+
+
+def _check_hit(rule: dict, parsed: dict, thresholds: dict, lists: dict | None = None) -> tuple[bool, str]:
     """执行 YAML 中 check 字段声明的通用检查，返回 (是否命中, evidence)。"""
     check = rule.get("check")
     field_name = rule.get("field", "raw")
     value = _field(parsed, field_name)
+
+    if check == "login_grant_token":
+        return _check_login_grant_token(parsed, thresholds, lists or {})
 
     if check == "port_not_in":
         port = _effective_port(parsed)
@@ -248,6 +314,7 @@ def detect(parsed: dict, context: dict | None = None) -> list[dict]:
     findings: list[dict] = []
     rules = rules_doc.get("rules", []) or []
     thresholds = rules_doc.get("thresholds", {}) or {}
+    lists = rules_doc.get("lists", {}) or {}
 
     for rule in rules:
         if not isinstance(rule, dict) or rule.get("enabled", True) is False:
@@ -269,7 +336,7 @@ def detect(parsed: dict, context: dict | None = None) -> list[dict]:
                 if m:
                     findings.append(_finding(rule, m.group(0)))
             elif rule_type == "check":
-                hit, evidence = _check_hit(rule, parsed, thresholds)
+                hit, evidence = _check_hit(rule, parsed, thresholds, lists)
                 if hit:
                     findings.append(_finding(rule, evidence))
             else:

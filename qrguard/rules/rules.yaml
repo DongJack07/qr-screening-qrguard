@@ -154,8 +154,29 @@ rules:
     tags: [structure, encoding]
     enabled: true
 
+  # ========== 五、登录授权令牌类 ==========
+  # 2026-12-30 队长授权新增：登录授权码要单独识别并计分。
+  # 它的风险模型跟普通链接不一样——指向的站点可能完全正常（passport2.chaoxing.com
+  # 是真的学习通），风险在于"扫它等于把账号登录权交给对方"，取决于扫码人是不是
+  # 被骗着扫的。靠"敏感词 + 编码占比"这类通用规则去凑分，代价是把所有带中文参数、
+  # path 含 login 的正常网站一起拖下水；所以改成端点特征 + 一次性令牌参数双条件判定。
+  #
+  # 判据（两者必须同时满足，见 static.py _check_login_grant_token）：
+  #   1. authority 或 path/query 命中 login_endpoint_words 里的端点词
+  #   2. query 里存在参数名在 login_token_params 内、且值像一次性随机令牌的参数
+  # 只有 /login 没有令牌 → 普通登录页链接，不判；
+  # 只有令牌没有登录端点 → 普通带 token 的分享链接，不判。
+  - id: LOGIN_GRANT_TOKEN
+    type: check
+    check: login_grant_token
+    field: raw
+    weight: 20
+    reason: "这是一次性登录/授权令牌码：扫它等于把账号登录权交给对方，只扫你自己电脑上自己打开的登录页"
+    tags: [structure, auth, login]
+    enabled: true
+
 # 规则库版本：修改 pattern / check / weight / lists / thresholds 时递增，便于评审与回滚追踪
-version: 3
+version: 4
 
 # ---------- 规则清单（维护这里即可，正则由 static.py 做占位替换） ----------
 lists:
@@ -278,6 +299,40 @@ lists:
     - gov
     - support
 
+  # ---------- LOGIN_GRANT_TOKEN 用清单（2026-12-30 队长授权） ----------
+  # 端点词：出现在 authority 或 path/query 里即认为"这是个登录/授权入口"。
+  # 故意不收裸 "auth"（会误伤 /author、/authority）；要覆盖就写 oauth / authorize / authcode。
+  login_endpoint_words:
+    - login
+    - signin
+    - sign-in
+    - oauth
+    - authorize
+    - authcode
+    - authtoken
+    - sso
+    - passport
+    - verify
+
+  # 令牌参数名：query 里参数名命中这些、且值像一次性随机令牌，才算令牌参数。
+  login_token_params:
+    - uuid
+    - enc
+    - token
+    - access_token
+    - auth_code
+    - code
+    - ticket
+    - nonce
+    - session
+    - sessionid
+    - sid
+    - state
+    - tk
+    - key
+    - secret
+    - signature
+
 # ---------- 谓词阈值（只放数值/配置，判断逻辑在 static.py） ----------
 thresholds:
   max_url_length: 2048                      # 超过即判 OVERLONG_URL
@@ -287,3 +342,8 @@ thresholds:
                                             # 计入的只有把 A 写成 %41、把 . 写成 %2e 这类"本可不编码却编码"。
   max_subdomain_labels: 3                   # host 标签数超过该值判 MULTI_SUBDOMAIN（IP 直连除外）
   standard_ports: [80, 443, 8080, 8443]    # 视为常规的端口；其余命中 NONSTANDARD_PORT
+  # LOGIN_GRANT_TOKEN 用：令牌参数值的最小长度 / 最小不同字符数
+  # 长度卡 16：uuid/enc/token 这类一次性令牌普遍 ≥16 位；卡太短会把 ?code=123456 误判。
+  # 不同字符数卡 8：排除 token=AAAAAAAAAAAAAAAAAAAAAAAA 这类占位/填充串。
+  login_token_min_length: 16
+  login_token_min_distinct_chars: 8

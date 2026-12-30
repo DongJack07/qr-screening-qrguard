@@ -163,9 +163,34 @@ cases:
   # 下面三条是这次修正要保护的正常样本，改回去就会红。
 
   - text: "https://passport2.chaoxing.com/toauthlogin?uuid=c1f8cb8a602744c9aead78e562931de6&enc=539d96adf927116defbe2951661597e4&xxtrefer=&clientid=&type=1&mobiletip=%E7%94%B5%E8%84%91%E7%AB%AF%E7%99%BB%E5%BD%95%E7%A1%AE%E8%AE%A4"
+    expect: [LOGIN_GRANT_TOKEN, SENSITIVE_KEYWORD]
+    level_hint: neutral
+    note: "超星学习通登录码（真实样本）：指向的站点是真的学习通，风险不在'链接指向哪'而在'扫它等于交出登录权'。21 个编码三元组全是中文 UTF-8（电脑端登录确认），属规范行为不得判 EXCESSIVE_ENCODING；改由 LOGIN_GRANT_TOKEN 按端点词 + 一次性令牌双条件命中（20 分）+ SENSITIVE_KEYWORD 弱信号（10 分）= 30 分 suspicious"
+
+  - text: "https://auth.alipay.com/login/index.htm?token=a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    expect: [LOGIN_GRANT_TOKEN, SENSITIVE_KEYWORD]
+    level_hint: neutral
+    note: "支付宝登录码：登录端点 + 32 位 hex 令牌，命中 LOGIN_GRANT_TOKEN；域名干净、无中文参数，不该靠编码占比凑分"
+
+  - text: "https://example.com/login"
     expect: [SENSITIVE_KEYWORD]
     level_hint: benign
-    note: "超星学习通登录码（真实样本）：21 个编码三元组全是中文 UTF-8（电脑端登录确认），属规范行为不得判 EXCESSIVE_ENCODING；/toauthlogin 是功能名，敏感词只按 path_query 弱信号 10 分，合计 10 分落在 safe"
+    note: "普通登录页链接：只有端点词没有令牌参数，不得判 LOGIN_GRANT_TOKEN（单条件不命中）；SENSITIVE_KEYWORD 按 path_query 弱信号 10 分，属 B+C 既定口径"
+
+  - text: "https://example.com/oauth/authorize?client_id=abc123&response_type=code&redirect_uri=https%3A%2F%2Fa.com"
+    expect: [SENSITIVE_KEYWORD]
+    level_hint: benign
+    note: "OAuth 授权页但无令牌参数：client_id 太短且不是令牌参数名，不判 LOGIN_GRANT_TOKEN"
+
+  - text: "https://example.com/login?code=123456"
+    expect: [SENSITIVE_KEYWORD]
+    level_hint: benign
+    note: "短 code：令牌值长度 6 < 阈值 16，不得判 LOGIN_GRANT_TOKEN（防止把短验证码误判成一次性令牌）"
+
+  - text: "https://login-verify.win/account?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    expect: [CHEAP_TLD, SENSITIVE_KEYWORD, SENSITIVE_KEYWORD_HOST]
+    level_hint: malicious
+    note: "恶意样本：令牌值是 48 个 A 的填充串，不同字符数 1 < 阈值 8，LOGIN_GRANT_TOKEN 故意不命中——这条是防'占位串也被当令牌'的回归。其余四条照常命中"
 
   - text: "https://www.baidu.com/s?wd=%E4%BA%8C%E7%BB%B4%E7%A0%81%E5%AE%89%E5%85%A8"
     expect: []
