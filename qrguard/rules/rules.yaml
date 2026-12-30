@@ -5,6 +5,9 @@
 #   id        规则唯一编号，P8 测试集按此编号回对 finding
 #   type      regex=正则匹配；check=通用检查器（由 check 字段指定检查方式）
 #   field     取值字段：raw / host / path / port（主机类规则统一读真实 host，即 @ 之后的部分）
+#             另支持两个从 raw 派生的位置字段（2026-12-30 队长授权）：
+#               authority  —— scheme 之后、第一个 / ? # 之前的整段（含 userinfo）
+#               path_query —— authority 之后的全部内容（path + ?query + #fragment）
 #   pattern   regex 正则（check 类型省略）
 #   check     通用检查方式：port_not_in / domain_labels_gt / length_gt / encoding_ratio_gte
 #   threshold 该 check 引用 thresholds 中的数值阈值键名
@@ -76,13 +79,29 @@ rules:
     enabled: true
 
   # ========== 三、路径/文本诱导类 ==========
-  - id: SENSITIVE_KEYWORD
+  # 2026-12-30 队长授权：按"敏感词出现在哪一段"分档。
+  #   出现在 host  → 15 分：仿冒嫌疑最大（login-verify.win / 客服中心-验证码.loan）
+  #   出现在 path/query → 10 分：正常网站也常有 /login、/account 这类功能名。
+  #     取 10 而不是 5：5 分会让"多级子域 + /verify"这类恶意组合（15+5=20）掉出
+  #     suspicious 区间；10 分既保住了所有恶意用例的等级，又让学习通登录码
+  #     （只命中这一条，10 分）稳稳落在 safe。
+  # 两条规则独立命中、独立给分；同一 URL 两段都有敏感词时各算一次。
+  - id: SENSITIVE_KEYWORD_HOST
     type: regex
-    field: raw
+    field: host
     pattern: '(<SENSITIVE_WORDS>)'
     weight: 15
-    reason: "URL 含敏感/仿冒诱导词"
-    tags: [text, keyword, phish]
+    reason: "域名里含敏感/仿冒诱导词，疑似仿冒正规站点"
+    tags: [host, keyword, phish]
+    enabled: true
+
+  - id: SENSITIVE_KEYWORD
+    type: regex
+    field: path_query
+    pattern: '(<SENSITIVE_WORDS>)'
+    weight: 10
+    reason: "路径或参数含敏感词（正常网站的功能名也常命中，按弱信号计分）"
+    tags: [text, keyword]
     enabled: true
 
   # ========== 四、结构/编码混淆类 ==========
@@ -122,7 +141,7 @@ rules:
     threshold: encoding_ratio
     field: raw
     weight: 20
-    reason: "URL 百分号编码占比过高，疑似隐藏真实地址"
+    reason: "URL 非必要百分号编码占比过高，疑似隐藏真实地址"
     tags: [structure, encoding]
     enabled: true
 
@@ -136,7 +155,7 @@ rules:
     enabled: true
 
 # 规则库版本：修改 pattern / check / weight / lists / thresholds 时递增，便于评审与回滚追踪
-version: 2
+version: 3
 
 # ---------- 规则清单（维护这里即可，正则由 static.py 做占位替换） ----------
 lists:
@@ -262,6 +281,9 @@ lists:
 # ---------- 谓词阈值（只放数值/配置，判断逻辑在 static.py） ----------
 thresholds:
   max_url_length: 2048                      # 超过即判 OVERLONG_URL
-  encoding_ratio: 0.25                      # %XX 三元组数 × 3 / URL 长度（编码字符占比）达到该值判 EXCESSIVE_ENCODING
+  encoding_ratio: 0.25                      # 「非必要」%XX 三元组数 × 3 / URL 长度达到该值判 EXCESSIVE_ENCODING
+                                            # 2026-12-30 口径修正：解码后是非 ASCII（中文等 UTF-8 字节）的
+                                            # 三元组不计入——非 ASCII 按 RFC 3986 必须编码，属规范行为而非混淆；
+                                            # 计入的只有把 A 写成 %41、把 . 写成 %2e 这类"本可不编码却编码"。
   max_subdomain_labels: 3                   # host 标签数超过该值判 MULTI_SUBDOMAIN（IP 直连除外）
   standard_ports: [80, 443, 8080, 8443]    # 视为常规的端口；其余命中 NONSTANDARD_PORT

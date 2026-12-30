@@ -24,6 +24,15 @@ import yaml
 # rules.yaml 与本文件的相对位置：qrguard/detect/static.py -> qrguard/rules/rules.yaml
 _RULES_PATH = Path(__file__).resolve().parent.parent / "rules" / "rules.yaml"
 
+# raw 切段：authority = scheme 之后到第一个 / ? # 之前；rest = 其余全部（path+query+fragment）
+_SEGMENT_RE = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://)?(?P<authority>[^/?#]*)(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# 百分号编码三元组（只取两位十六进制，便于判断解码后的字节是不是 ASCII）
+_ENCODED_BYTE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+
 # 懒加载 + 按文件修改时间失效：避免每次扫码读盘，也便于测试动态改 YAML
 _rules_cache: dict | None = None
 _rules_cache_source: Path | None = None
@@ -86,7 +95,22 @@ def _materialize(data: dict) -> dict:
 
 
 def _field(parsed: dict, field_name: str) -> str:
-    """按规则声明的字段取值；缺失或非字符串一律按空串处理。"""
+    """按规则声明的字段取值；缺失或非字符串一律按空串处理。
+
+    除 parsed 自带字段外，另支持两个从 raw 派生的位置字段（2026-12-30 队长授权，
+    用于"敏感词出现在哪一段"的权重分档）：
+      authority    —— scheme 之后、第一个 / ? # 之前的整段（含 userinfo）
+      path_query   —— authority 之后的全部内容（path + ?query + #fragment）
+    规则库仍然只声明字段名，位置判断逻辑不写进 YAML。
+    """
+    if field_name in ("authority", "path_query"):
+        raw = parsed.get("raw")
+        if not isinstance(raw, str) or not raw:
+            return ""
+        m = _SEGMENT_RE.match(raw)
+        if not m:
+            return ""
+        return m.group("authority") if field_name == "authority" else m.group("rest")
     value = parsed.get(field_name)
     return value if isinstance(value, str) else ""
 
@@ -170,12 +194,19 @@ def _check_hit(rule: dict, parsed: dict, thresholds: dict) -> tuple[bool, str]:
     if check == "encoding_ratio_gte":
         if not value:
             return False, ""
-        # 每个 %XX 三元组占 3 个字符，按编码字符占总长度的真实比例计算
-        enc_count = len(re.findall(r"%[0-9A-Fa-f]{2}", value))
+        # 口径（2026-12-30 队长授权修正）：只统计"编码了本来不需要编码的 ASCII 字符"
+        # 的三元组；解码后是非 ASCII（中文等 UTF-8 字节）的三元组**不计**。
+        #
+        # 原因：非 ASCII 字符放进 URL 必须按 RFC 3986 百分号编码，属于规范行为而非混淆；
+        # 旧口径把这类编码也算进去，等于把所有"带中文参数的正常网站"（学习通登录码、
+        # 百度中文搜索、微信开放平台中文回调…）一律判成"疑似隐藏真实地址"。
+        # 真正的混淆信号是把 A 写成 %41、把 . 写成 %2e、把 % 写成 %25 这类
+        # "本来可以不编码却偏要编码"的写法，恶意样本一条都不会漏。
+        enc_count = sum(1 for h in _ENCODED_BYTE_RE.findall(value) if int(h, 16) < 0x80)
         ratio = (enc_count * 3) / max(1, len(value))
         threshold = _threshold(rule, thresholds)
         if ratio >= threshold:
-            return True, f"编码占比 {ratio:.0%}"
+            return True, f"非必要编码占比 {ratio:.0%}"
         return False, ""
 
     raise ValueError(f"规则 {rule.get('id', '')} 使用了未支持的 check 类型: {check!r}")
