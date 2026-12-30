@@ -5,6 +5,7 @@
 """
 import argparse
 import sys
+from pathlib import Path
 
 from . import decode, parse, score, report
 from .detect import static, net, page, forensic
@@ -15,6 +16,8 @@ def main() -> int:
     ap.add_argument("command", choices=["scan"])
     ap.add_argument("image", help="二维码图片路径")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
+    ap.add_argument("--html", action="store_true", help="输出静态 HTML（建议配合 --out 写文件）")
+    ap.add_argument("--out", metavar="PATH", help="报告写入文件而不是打印到屏幕")
     args = ap.parse_args()
 
     stages = [
@@ -23,13 +26,25 @@ def main() -> int:
     try:
         decoded = stages[0][1]()
         findings = []
+        # 相同 text 的码只检一次：避免 net 预算被重复放大、score 层重复计分
+        seen_texts: set = set()
         for text_code in decoded["codes"]:
-            parsed = parse.parse_payload(text_code["text"])
+            text = text_code["text"]
+            if text in seen_texts:
+                continue
+            seen_texts.add(text)
+            parsed = parse.parse_payload(text)
             context = {"image_path": args.image, "codes": decoded["codes"]}
             for mod in (static, net, page, forensic):
                 findings.extend(mod.detect(parsed, context))
         result = score.score(findings)
-        print(report.render(result, "json" if args.json else "text"))
+        fmt = "html" if args.html else ("json" if args.json else "text")
+        output = report.render(result, fmt)
+        if args.out:
+            Path(args.out).write_text(output, encoding="utf-8")
+            print(f"报告已写入 {args.out}")
+        else:
+            print(output)
         return {"safe": 0, "suspicious": 2, "high": 3}.get(result["level"], 1)
     except NotImplementedError as e:
         print(f"[骨架阶段] {e} —— 该层实现后即可跑通全链路", file=sys.stderr)

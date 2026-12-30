@@ -18,6 +18,8 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 | qrguard/detect/page.py                      | E            | P5    |
 | qrguard/detect/forensic.py                  | F            | P6    |
 | qrguard/score.py / report.py / __main__.py  | A（队长）        | P7/P9 |
+| qrguard/score_config.yaml                   | A（队长）        | P7    |
+| eval/（samples.yaml + run_eval.py）           | A（队长）        | P8    |
 | docs/interfaces.md                          | A（队长，改动需队长审） | —     |
 
 ## 开发规矩
@@ -59,4 +61,26 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 
     python -m qrguard scan samples\normal.png
 
-骨架阶段会提示卡在哪一层、该找谁；各层实现后即为全链路。
+全链路：decode → parse → static + net + page + forensic → score → report。
+net 模块默认严格模式（本机零出站），联网取证需在隔离环境或配置 QRGUARD_PROXY 代理。
+
+报告格式与退出码：
+
+    python -m qrguard scan <图>              # 终端报告，退出码 0
+    python -m qrguard scan <图> --json       # JSON，退出码同上
+    python -m qrguard scan <图> --html --out report.html   # 静态 HTML 写文件
+
+退出码：0 safe / 2 suspicious / 3 high / 1 unknown（可作脚本判据）。
+报告里的链接一律打码（hxxp://）呈现，无可点击链接。
+
+## 评分与配置（P7/P9，A 维护）
+
+* `qrguard/score_config.yaml`：等级阈值、一票否决清单、落地页特征权重（改权重只动这里）。
+* `python -m qrguard.tests.test_score` / `test_report`：评分与报告回归。
+
+## 召回率回归（P8，A 维护）
+
+    python eval/run_eval.py                # 离线样本集，18 样本全链路核对
+    python eval/run_eval.py --include-net  # 纳入需联网样本（离线跑预期失败）
+
+报告产出在 `eval/output/`（recall_report.md / .json），按规则统计召回率。
