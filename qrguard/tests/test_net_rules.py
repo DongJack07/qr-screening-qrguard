@@ -167,8 +167,13 @@ class _P4TestBase(unittest.TestCase):
 
 
 def _assert_finding_schema(tc: unittest.TestCase, findings: list[dict]):
+    # 2026-12-30（队长授权）：UNVERIFIABLE 允许带可选键 not_applicable，
+    # 用于区分"该维度按安全策略不适用"与"查了没结论"；其余键集仍必须严格受限。
+    required = {"module", "rule_id", "weight", "reason", "evidence"}
+    allowed_extra = {"not_applicable"}
     for f in findings:
-        tc.assertEqual(set(f), {"module", "rule_id", "weight", "reason", "evidence"}, f)
+        tc.assertTrue(required.issubset(set(f)), f)
+        tc.assertTrue(set(f) - required <= allowed_extra, f)
         tc.assertTrue(isinstance(f["weight"], (int, float)) and not isinstance(f["weight"], bool))
         tc.assertTrue(f["reason"], f)
         tc.assertTrue(f["evidence"], f)

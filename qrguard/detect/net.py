@@ -629,13 +629,20 @@ def _finding(rule_id: str, reason: str, evidence: str, weight: int | None = None
     }
 
 
-def _unverifiable(item: str, detail: str) -> dict:
+def _unverifiable(item: str, detail: str, not_applicable: bool = False) -> dict:
+    """net 模块的"未完成核验"。
+
+    not_applicable=True 表示该维度按安全策略/内容形态**不适用**（例如严格模式
+    禁止本机 DNS 解析、非 http/https 内容没有落地页可查），而不是"查了没结论"。
+    P7 评分层据此区分"查不了"与"不适用"：不适用不参与 unknown 判定。
+    """
     return {
         "module": "net",
         "rule_id": "UNVERIFIABLE",
         "weight": 0,
         "reason": f"{item} 未完成核验：{detail}（查不了不等于安全）",
         "evidence": item,
+        "not_applicable": bool(not_applicable),
     }
 
 
@@ -934,9 +941,11 @@ def _dns_findings(hosts: list[str], context: dict) -> list[dict]:
                 findings.append(_unverifiable("dns", str(exc)))
                 continue
         if not ips:
+            # 严格模式按零 DNS 泄露策略**不做**本机解析，属于"不适用"而非"查不了"
             findings.append(_unverifiable(
                 "dns",
                 f"严格模式禁止本机解析 {host}（零 DNS 泄露），且未提供 dns_records",
+                not_applicable=True,
             ))
             continue
         cheap_ips = []
@@ -1159,11 +1168,12 @@ def detect(parsed: dict, context: dict | None) -> list[dict]:
     origin_host = str(parsed.get("host") or "").strip()
     if scheme not in ("http", "https"):
         context["final_url"] = None
-        return [_unverifiable("network", f"scheme={scheme or '空'} 非 http/https，联网取证不适用")]
+        return [_unverifiable("network", f"scheme={scheme or '空'} 非 http/https，联网取证不适用",
+                              not_applicable=True)]
     sp = _split_url(raw)
     if sp is None or not origin_host:
         context["final_url"] = None
-        return [_unverifiable("network", "raw 无法解析出合法的 http/https 主机")]
+        return [_unverifiable("network", "raw 无法解析出合法的 http/https 主机", not_applicable=True)]
     _, origin_host, _, _, _ = sp
 
     clock = context.get("_clock") or time.monotonic
@@ -1180,7 +1190,8 @@ def detect(parsed: dict, context: dict | None) -> list[dict]:
         # 严格模式：本机零出站，查不了 != 安全
         context["final_url"] = None
         findings = [_unverifiable("network", channel_err or "无可用安全通道")]
-        findings.append(_unverifiable("dns", "严格模式不做本机目标 DNS 解析（零 DNS 泄露）"))
+        findings.append(_unverifiable("dns", "严格模式不做本机目标 DNS 解析（零 DNS 泄露）",
+                                      not_applicable=True))
         findings.extend(_blocklist_findings([(raw, origin_host)], context, None, budget))
         return findings
 

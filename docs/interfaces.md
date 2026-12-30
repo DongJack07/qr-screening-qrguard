@@ -64,6 +64,10 @@
 
 - `module` 取值：`static | net | page | forensic`。
 - **查不了 ≠ 安全**：网络失败、页面抓不到时返回 `rule_id: "UNVERIFIABLE"`、`weight: 0`，不许静默当没事。
+- **2026-12-30 增补（队长授权）**：UNVERIFIABLE 允许携带可选键 `not_applicable: true`，
+  表示该维度按安全策略/内容形态**不适用**（如严格模式禁止本机 DNS 解析、非 http 内容
+  没有落地页可查），与"查了没结论"区分。P7 据此判定：不适用不参与 unknown 判定，
+  报告里单独列在"[不适用]"分区。其余 finding 的键集仍严格限定为五键。
 - `weight` 从 rules.yaml 读（static），其余模块可先写常量，P7 统一收编。
 
 ## 4. score 输出（A 负责，P7）

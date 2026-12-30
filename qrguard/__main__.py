@@ -44,6 +44,8 @@ def main() -> int:
                     help="同时把静态 HTML 报告写到该文件（终端仍打印文字报告）")
     ap.add_argument("--net-step-timeout", type=float, metavar="SEC",
                     help="单步（单跳/单请求）超时秒数，默认 3；境内直连境外大站时建议调大到 6-10")
+    ap.add_argument("--no-openphish", action="store_true",
+                    help="关闭 OpenPhish 在线黑名单比对（该源不可达时用，避免留下无解的未完成项）")
     args = ap.parse_args()
 
     proxy_url = args.proxy
@@ -75,6 +77,8 @@ def main() -> int:
                 context["proxy_url"] = proxy_url
             if args.net_step_timeout:
                 context["net_step_timeout"] = args.net_step_timeout
+            if args.no_openphish:
+                context["net_openphish"] = False
             for mod in (static, net, page, forensic):
                 findings.extend(mod.detect(parsed, context))
         result = score.score(findings, {"parsed": parsed_list})

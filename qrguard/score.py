@@ -126,6 +126,7 @@ def _normalize(findings: list, page_weights: dict) -> tuple[list, list]:
                     "weight": 0,
                     "reason": str(item.get("reason") or ""),
                     "evidence": evidence,
+                    "not_applicable": bool(item.get("not_applicable")),
                 }
             )
             continue
@@ -215,9 +216,14 @@ def score(findings: list, context: dict | None = None) -> dict:
 
     weighted, unverifiable = _normalize(findings, cfg["page_weights"])
 
-    # 区分"查不了"与"该维度不适用"：内容全都不是 http/https 时，net/page 无从查起
+    # 区分"查不了"与"该维度不适用"：
+    #  - 模块自报 not_applicable=True（如严格模式禁止本机 DNS 解析、非 http 内容无落地页）
+    #  - 内容全都不是 http/https 时，net/page 的未完成也算不适用
     for u in unverifiable:
-        u["applicable"] = not (non_http_only and u.get("module") in ("net", "page"))
+        if u.get("not_applicable"):
+            u["applicable"] = False
+        else:
+            u["applicable"] = not (non_http_only and u.get("module") in ("net", "page"))
 
     # 可信豁免：只豁免弱信号；强信号（>= trusted_min_weight）与否决项照常计分
     exempt_ids: set = set()
