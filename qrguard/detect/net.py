@@ -38,6 +38,8 @@
 context 支持的扩展键（均为可选，不改动契约字段）：
   net_time_budget: float      总预算秒数，默认 20
   proxy_url: str              http 代理地址，如 "http://127.0.0.1:7890"（或环境变量 QRGUARD_PROXY）
+  proxy_urls: list[str]       多个候选代理，按序故障切换（只在候选代理之间换，绝不回落直连）；
+                              队长的 `--proxy auto` 把探测结果放这里
   net_isolated_env: bool      显式声明当前运行在隔离环境（docker/云服务器），允许无代理直连 IP
                               （也可用环境变量 QRGUARD_ISOLATED_ENV=1，方便 docker run -e 注入，
                               无需修改队长的 __main__.py；本机默认不设即为严格模式零出站）
@@ -54,6 +56,7 @@ context 支持的扩展键（均为可选，不改动契约字段）：
 from __future__ import annotations
 
 import base64
+import errno
 import http.client
 import ipaddress
 import json
@@ -223,6 +226,34 @@ def _connect_ip(ip: str, port: int, timeout: float) -> socket.socket:
         raise
 
 
+def _explain_oserror(exc: BaseException | None) -> str:
+    """把裸 OSError 翻成能直接照做的中文提示（Windows WinError / POSIX errno 双覆盖）。
+
+    之前代理不可达直接把 `[WinError 10061] 由于目标计算机积极拒绝` 抛进报告，
+    队长看不出是"代理没启动"还是"端口填错"。这里按错误码给出结论 + 下一步。
+    """
+    if exc is None:
+        return "未知错误（未捕获到底层异常）"
+    if isinstance(exc, socket.gaierror):
+        return "代理地址无法解析（检查代理 URL 里的主机名）"
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "连接超时 —— 端口没有监听、被防火墙静默丢弃，或该端口不是 HTTP 代理"
+    win = getattr(exc, "winerror", None)
+    err = getattr(exc, "errno", None)
+    # Windows 的 errno 常量被重映射（如 ECONNREFUSED=107），不能只靠 errno 判；
+    # 这里把 WinError / POSIX 原始码 / 本平台 errno 三套都收进来。
+    codes = {c for c in (win, err) if c is not None}
+    if codes & {10061, 111, errno.ECONNREFUSED}:
+        return "端口拒绝连接 —— 代理客户端（v2rayN / Clash 等）没启动，或端口填错；可用 --proxy auto 自动探测"
+    if codes & {10060, 110, errno.ETIMEDOUT}:
+        return "连接超时 —— 端口被防火墙静默丢弃，或该端口不是 HTTP 代理"
+    if codes & {10013, 13, errno.EACCES}:
+        return "被本机安全软件 / 防火墙拦截"
+    if codes & {10054, 104, errno.ECONNRESET}:
+        return "连接被对端重置 —— 该端口可能不是 HTTP 代理（例如是 SOCKS 端口）"
+    return f"{exc.__class__.__name__}: {exc}"
+
+
 def _read_until(sock: socket.socket, marker: bytes, limit: int, budget: _Budget) -> bytes:
     buf = bytearray()
     while marker not in buf:
@@ -255,11 +286,19 @@ class _ProxyChannel(_Channel):
             raise ValueError(f"仅支持 http 代理 URL: {proxy_url!r}")
         self.proxy_host = parts.hostname.strip("[]")
         self.proxy_port = parts.port or 8080
+        # 故障切换时用更短的探测超时：候选代理一多，逐个等满 3s 会把总预算烧光。
+        self.max_timeout: float | None = None
         self._auth_header = ""
         if parts.username is not None:
             cred = f"{parts.username}:{parts.password or ''}".encode("utf-8")
             token = base64.b64encode(cred).decode("ascii")
             self._auth_header = f"Proxy-Authorization: Basic {token}\r\n"
+
+    def _connect_timeout(self, budget: _Budget) -> float:
+        t = budget.step_timeout()
+        if self.max_timeout is not None:
+            t = min(t, float(self.max_timeout))
+        return max(0.001, t)
 
     def _proxy_ips(self, timeout: float) -> list[str]:
         # 只解析代理服务器自身地址（不泄露目标域名）；代理是 IP 字面量时零解析；
@@ -273,12 +312,12 @@ class _ProxyChannel(_Channel):
 
     def open_tcp(self, target_host: str, port: int, budget: _Budget) -> socket.socket:
         last_exc: Exception | None = None
-        ips = self._proxy_ips(budget.step_timeout())
+        ips = self._proxy_ips(self._connect_timeout(budget))
         for ip in ips:
             budget.check()
             sock = None
             try:
-                sock = _connect_ip(ip, self.proxy_port, budget.step_timeout())
+                sock = _connect_ip(ip, self.proxy_port, self._connect_timeout(budget))
                 target_clean = target_host.strip("[]")
                 hostport = f"[{target_clean}]:{port}" if ":" in target_clean else f"{target_clean}:{port}"
                 req = (
@@ -287,13 +326,16 @@ class _ProxyChannel(_Channel):
                     f"{self._auth_header}"
                     "\r\n"
                 ).encode("ascii")
-                sock.settimeout(budget.step_timeout())
+                sock.settimeout(self._connect_timeout(budget))
                 sock.sendall(req)
                 resp_head = _read_until(sock, b"\r\n\r\n", _MAX_HEADER_BYTES, budget)
                 status_line = resp_head.split(b"\r\n", 1)[0]
                 parts = status_line.split()
                 if len(parts) < 2 or parts[1] != b"200":
-                    raise _ChannelError(f"代理 CONNECT 拒绝: {status_line.decode('latin-1', 'replace')}")
+                    raise _ChannelError(
+                        f"代理 {self.proxy_host}:{self.proxy_port} CONNECT 拒绝: "
+                        f"{status_line.decode('latin-1', 'replace')}"
+                    )
                 return sock
             except (_BudgetExceeded, _ChannelError):
                 if sock is not None:
@@ -304,7 +346,56 @@ class _ProxyChannel(_Channel):
                 if sock is not None:
                     sock.close()
                 continue  # 只尝试下一个代理 IP，绝不回落直连目标
-        raise _ChannelError(f"代理不可达（零直连回落，未直连目标）: {last_exc}")
+        raise _ChannelError(
+            f"代理 {self.proxy_host}:{self.proxy_port} 不可达：{_explain_oserror(last_exc)}"
+            "（零直连回落，未直连目标）"
+        )
+
+
+class _FailoverProxyChannel(_Channel):
+    """多个候选代理之间故障切换：只在候选代理之间换，**绝不回落本机直连**。
+
+    代理客户端（v2rayN / Clash / 系统代理）端口不固定，队长的 `--proxy auto`
+    会给出一串候选。这里按序试，成功的那条会被记住并优先复用，
+    失败原因全部保留，最终报错时一次说清哪个端口为什么不行。
+    """
+
+    def __init__(self, proxy_urls: list[str], failover_timeout: float = 1.5):
+        self.channels: list[_ProxyChannel] = []
+        self.rejected: list[str] = []
+        for url in proxy_urls:
+            try:
+                ch = _ProxyChannel(url)
+            except Exception as exc:  # noqa: BLE001 - 单个候选非法不影响其他候选
+                self.rejected.append(f"{url} 配置无效: {exc}")
+                continue
+            self.channels.append(ch)
+        self._preferred = 0
+        self.failover_timeout = failover_timeout
+
+    def open_tcp(self, target_host: str, port: int, budget: _Budget) -> socket.socket:
+        if not self.channels:
+            detail = "；".join(self.rejected) if self.rejected else "候选列表为空"
+            raise _ChannelError(f"没有可用的代理候选（零直连回落，未直连目标）：{detail}")
+        errors: list[str] = []
+        order = [self._preferred] + [i for i in range(len(self.channels)) if i != self._preferred]
+        for idx in order:
+            ch = self.channels[idx]
+            if idx != self._preferred:
+                ch.max_timeout = self.failover_timeout
+            try:
+                sock = ch.open_tcp(target_host, port, budget)
+            except _BudgetExceeded:
+                raise
+            except _ChannelError as exc:
+                errors.append(str(exc))
+                continue
+            finally:
+                if idx != self._preferred:
+                    ch.max_timeout = None
+            self._preferred = idx
+            return sock
+        raise _ChannelError("所有候选代理均不可达（零直连回落，未直连目标）：" + "；".join(errors))
 
 
 def _truthy_flag(value) -> bool:
@@ -1143,13 +1234,31 @@ def _blocklist_findings(urls_and_hosts: list[tuple[str, str]], context: dict, ch
 # ================================ 主入口 ================================
 
 def _select_channel(context: dict) -> tuple[_Channel | None, str | None]:
-    """通道选择：代理优先；其次显式声明的隔离环境；否则严格模式拒绝触网（零直连回落）。"""
-    proxy_url = context.get("proxy_url") or os.environ.get("QRGUARD_PROXY")
-    if proxy_url:
-        try:
-            return _ProxyChannel(str(proxy_url)), None
-        except Exception as exc:
-            return None, f"代理配置无效（拒绝回落直连）: {exc}"
+    """通道选择：代理优先；其次显式声明的隔离环境；否则严格模式拒绝触网（零直连回落）。
+
+    代理来源按优先级：context["proxy_urls"]（候选列表，队长 --proxy auto 探测结果）
+    → context["proxy_url"] → 环境变量 QRGUARD_PROXY。
+    多个候选时只在候选代理之间故障切换，**绝不回落本机直连**。
+    """
+    raw_urls = context.get("proxy_urls")
+    if isinstance(raw_urls, (list, tuple)):
+        urls = [str(u).strip() for u in raw_urls if str(u).strip()]
+    else:
+        urls = []
+    single = context.get("proxy_url") or os.environ.get("QRGUARD_PROXY")
+    if single and str(single).strip() not in urls:
+        urls.append(str(single).strip())
+
+    if urls:
+        if len(urls) == 1:
+            try:
+                return _ProxyChannel(urls[0]), None
+            except Exception as exc:
+                return None, f"代理配置无效（拒绝回落直连）: {exc}"
+        failover = _FailoverProxyChannel(urls)
+        if not failover.channels:
+            return None, "所有代理候选配置无效（拒绝回落直连）：" + "；".join(failover.rejected)
+        return failover, None
     if _is_isolated_env(context):
         if _is_require_container(context) and not _is_inside_container():
             return None, "声明了隔离环境，但未检测到容器运行时特征（/.dockerenv 等），拒绝在潜在宿主机直连"

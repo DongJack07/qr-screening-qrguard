@@ -781,6 +781,115 @@ class TestAuditFindings(_P4TestBase):
         self.assertFalse(any(f["rule_id"] in ("UNVERIFIABLE", "BLACKLIST_HIT") for f in out_ok))
 
 
+class TestProxyFailover(_P4TestBase):
+    """多候选代理故障切换：只在候选代理之间换，绝不回落本机直连。"""
+
+    def test_failover_picks_working_candidate_and_never_direct(self):
+        """第一个候选拒绝连接时换到第二个；全程只连代理 IP，不连目标 IP。"""
+        connected: list[tuple[str, int]] = []
+
+        def fake_connect_ip(ip: str, port: int, timeout: float):
+            connected.append((ip, port))
+            if port == 7890:
+                raise OSError(111, "Connection refused")
+            return _FakeSocket(b"HTTP/1.1 200 Connection established\r\n\r\n")
+
+        ch = net._FailoverProxyChannel(["http://127.0.0.1:7890", "http://127.0.0.1:10808"])
+        with mock.patch.object(net, "_connect_ip", side_effect=fake_connect_ip):
+            sock = ch.open_tcp("target.example", 443, net._Budget(20.0))
+            sock.close()
+        self.assertTrue(connected)
+        self.assertTrue(all(ip == "127.0.0.1" for ip, _ in connected), f"出现直连目标 IP: {connected}")
+        self.assertEqual([p for _, p in connected], [7890, 10808])
+
+    def test_failover_all_dead_reports_every_candidate(self):
+        """所有候选都不通时一次性报出每个端口的失败原因，不静默吞掉。"""
+        def fake_connect_ip(ip: str, port: int, timeout: float):
+            raise OSError(111, "Connection refused")
+
+        ch = net._FailoverProxyChannel(["http://127.0.0.1:7890", "http://127.0.0.1:10808"])
+        with mock.patch.object(net, "_connect_ip", side_effect=fake_connect_ip):
+            with self.assertRaises(net._ChannelError) as cm:
+                ch.open_tcp("target.example", 443, net._Budget(20.0))
+        msg = str(cm.exception)
+        self.assertIn("所有候选代理均不可达", msg)
+        self.assertIn("7890", msg)
+        self.assertIn("10808", msg)
+        self.assertIn("零直连回落", msg)
+
+    def test_failover_skips_invalid_candidate_urls(self):
+        """非法候选 URL 只被跳过并记录原因，不影响其余候选。"""
+        ch = net._FailoverProxyChannel(["socks5://127.0.0.1:1080", "http://127.0.0.1:10808"])
+        self.assertEqual(len(ch.channels), 1)
+        self.assertEqual(ch.channels[0].proxy_port, 10808)
+        self.assertTrue(any("配置无效" in r for r in ch.rejected))
+
+    def test_select_channel_reads_proxy_urls_list(self):
+        """context['proxy_urls'] 走故障切换通道；单个候选退回普通代理通道。"""
+        ctx = self._ctx(proxy_urls=["http://127.0.0.1:7890", "http://127.0.0.1:10808"])
+        ch, err = net._select_channel(ctx)
+        self.assertIsNone(err)
+        self.assertIsInstance(ch, net._FailoverProxyChannel)
+
+        ctx1 = self._ctx(proxy_urls=["http://127.0.0.1:10808"])
+        ch1, err1 = net._select_channel(ctx1)
+        self.assertIsNone(err1)
+        self.assertIsInstance(ch1, net._ProxyChannel)
+
+    def test_all_invalid_candidates_refuse_to_fall_back(self):
+        """候选全非法时返回 None + 明确原因，绝不回落直连。"""
+        ctx = self._ctx(proxy_urls=["socks5://127.0.0.1:1080"])
+        ch, err = net._select_channel(ctx)
+        self.assertIsNone(ch)
+        self.assertIn("配置无效", err)
+        self.assertIn("拒绝回落直连", err)
+
+        ctx2 = self._ctx(proxy_urls=["socks5://127.0.0.1:1080", "socks5://127.0.0.1:1081"])
+        ch2, err2 = net._select_channel(ctx2)
+        self.assertIsNone(ch2)
+        self.assertIn("代理候选配置无效", err2)
+
+
+class TestErrorExplanation(_P4TestBase):
+    """底层 OSError 必须翻成能照做的中文提示，不能把 WinError 原文甩给用户。"""
+
+    def test_windows_and_posix_codes_are_translated(self):
+        win = OSError("[WinError 10061] 由于目标计算机积极拒绝，无法连接。")
+        win.winerror = 10061
+        self.assertIn("端口拒绝连接", net._explain_oserror(win))
+        self.assertIn("--proxy auto", net._explain_oserror(win))
+
+        posix = OSError(111, "Connection refused")
+        posix.errno = 111
+        self.assertIn("端口拒绝连接", net._explain_oserror(posix))
+
+        timed = socket.timeout("timed out")
+        self.assertIn("连接超时", net._explain_oserror(timed))
+
+        gaier = socket.gaierror("Name or service not known")
+        self.assertIn("无法解析", net._explain_oserror(gaier))
+
+    def test_unknown_error_still_reports_something(self):
+        self.assertTrue(net._explain_oserror(None))
+        self.assertIn("ValueError", net._explain_oserror(ValueError("bad")))
+
+    def test_proxy_channel_error_mentions_proxy_address(self):
+        """代理不可达的报错里必须带代理地址，否则用户不知道该改哪个端口。"""
+        def fake_connect_ip(ip: str, port: int, timeout: float):
+            exc = OSError("[WinError 10061] refused")
+            exc.winerror = 10061
+            raise exc
+
+        ch = net._ProxyChannel("http://127.0.0.1:7890")
+        with mock.patch.object(net, "_connect_ip", side_effect=fake_connect_ip):
+            with self.assertRaises(net._ChannelError) as cm:
+                ch.open_tcp("target.example", 443, net._Budget(20.0))
+        msg = str(cm.exception)
+        self.assertIn("127.0.0.1:7890", msg)
+        self.assertIn("端口拒绝连接", msg)
+        self.assertIn("零直连回落", msg)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

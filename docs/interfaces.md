@@ -50,6 +50,10 @@
 
 - `parsed`：第 2 节的 parse 输出。
 - `context`：共享上下文，含 `image_path`、`codes`（decode 原始输出）、`final_url`（net 模块拿到的落地地址，page 模块用）。
+  - net 相关的可选扩展键（不改契约字段）：`proxy_url`（单个 http 代理）、
+    `proxy_urls`（候选代理列表，按序故障切换，只在候选之间换，绝不回落本机直连）、
+    `net_step_timeout`、`net_time_budget`、`net_isolated_env`、`dns_records`、`net_openphish` 等，
+    完整清单见 `qrguard/detect/net.py` 文件头注释。
 - 返回 findings 列表，每条：
 
 ```json

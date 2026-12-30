@@ -62,28 +62,50 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
     python -m qrguard scan samples\normal.png
 
 **平时最省事的用法**：把二维码图片**直接拖到桌面上的 `扫二维码.cmd`**（项目根目录也有 `scan-qr.cmd`）。
-脚本会自动探测本机代理端口（10808/7890 等）、跑完整联网取证、生成 HTML 报告并用浏览器打开，
+脚本会自动探测本机可用代理、跑完整联网取证、生成 HTML 报告并用浏览器打开，
 终端同时打印文字报告。不开代理也能用，只是联网取证那几项会标注"未完成"。
 
 命令行完整参数：
 
     python -m qrguard scan <图> [--json] [--html [--out PATH]] [--html-out PATH]
-                                    [--proxy URL|auto] [--net-step-timeout SEC]
+                                    [--proxy URL|auto] [--net-step-timeout SEC] [--no-openphish]
 
-- `--proxy auto`：自动探测本机代理端口（默认不开代理 = 严格模式，本机零出站）
+- `--proxy auto`：自动探测本机**可用**代理，候选顺序 = Windows 系统代理 → 环境变量
+  （`QRGUARD_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`）→ 常见端口（10808/10809/7890/7897/1080/8888 等）。
+  每个候选都实测一次 HTTP CONNECT（TCP 通不代表是 HTTP 代理，可能是 SOCKS），只留能建隧道的；
+  多个可用时逐个故障切换。**只在候选代理之间换，绝不回落本机直连。**
 - `--net-step-timeout`：单步超时秒数（默认 3，境内直连境外大站建议 8）
 - `--html-out PATH`：文字报告照常打印，同时把 HTML 报告写到文件
+- `--no-openphish`：关掉 OpenPhish 在线黑名单比对（该源被墙时用，避免留一条无解的"未完成"）
 
 全链路：decode → parse → static + net + page + forensic → score → report。
 net 模块默认严格模式（本机零出站），联网取证需在隔离环境或配置 QRGUARD_PROXY 代理。
 
 **启用联网取证（姿势一：走代理）**
 
-代理地址按你本机代理客户端的实际端口填（Clash 类默认 7890，v2rayN 类默认 10808）。
-最省事的写法是命令行参数，不用管 shell 语法：
+最省事的是 `--proxy auto`，不用记端口：
+
+```powershell
+python -m qrguard scan <图> --proxy auto
+```
+
+它会把探测过程打出来，例如：
+
+```
+[proxy] 可用：http://127.0.0.1:10808
+[proxy] 跳过 9 个候选（连接超时 —— 端口没有监听、被防火墙静默丢弃，或该端口不是 HTTP 代理）：127.0.0.1:10809、127.0.0.1:7890、…
+```
+
+显式指定代理（端口按你本机客户端的实际值填，Clash 类常见 7890，v2rayN 类常见 10808）：
 
 ```powershell
 python -m qrguard scan <图> --proxy http://127.0.0.1:7890
+```
+
+显式指定的代理会先实测一次，不可用时立刻告警（仍按你指定的跑，不会偷偷换）：
+
+```
+[proxy] 警告：http://127.0.0.1:7890 不可用 —— 端口拒绝连接 —— 代理客户端（v2rayN / Clash 等）没启动，或端口填错；可用 --proxy auto 自动探测
 ```
 
 也可以用环境变量（`--proxy` 优先）：
@@ -101,7 +123,8 @@ python -m qrguard scan <图>
 ```
 
 自检：设完先跑一次，报告里不应再出现"未配置代理且未声明隔离环境"；
-若出现"代理不可达"，说明环境变量没设上（PowerShell 里用了 `set`）、端口填错、或代理客户端没启动。
+代理不可达时报告会直接写明原因和代理地址，例如
+`代理 127.0.0.1:7890 不可达：端口拒绝连接 —— 代理客户端没启动，或端口填错`。
 代理不可达时程序**零直连回落**（不会偷偷直连目标），这是安全设计。
 
 **姿势二：容器隔离环境**（P4 提供的加固镜像，非 root + 只读根 + 限额，需先装 Docker）
