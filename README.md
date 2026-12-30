@@ -69,14 +69,20 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 
     python -m qrguard scan <图> [--json] [--html [--out PATH]] [--html-out PATH]
                                     [--proxy URL|auto] [--net-step-timeout SEC] [--no-openphish]
+                                    [--capture-source auto|file|screenshot|photo]
 
 - `--proxy auto`：自动探测本机**可用**代理，候选顺序 = Windows 系统代理 → 环境变量
   （`QRGUARD_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`）→ 常见端口（10808/10809/7890/7897/1080/8888 等）。
-  每个候选都实测一次 HTTP CONNECT（TCP 通不代表是 HTTP 代理，可能是 SOCKS），只留能建隧道的；
-  多个可用时逐个故障切换。**只在候选代理之间换，绝不回落本机直连。**
+  每个候选都实测一次 HTTP CONNECT **并真做一次 TLS 握手**（`CONNECT 200` 不代表隧道通：
+  v2rayN / xray 对上游节点不可达的目标域名照样秒回 200，但隧道里零数据）；
+  只留真能通数据的；多个可用时逐个故障切换。**只在候选代理之间换，绝不回落本机直连。**
 - `--net-step-timeout`：单步超时秒数（默认 3，境内直连境外大站建议 8）
 - `--html-out PATH`：文字报告照常打印，同时把 HTML 报告写到文件
 - `--no-openphish`：关掉 OpenPhish 在线黑名单比对（该源被墙时用，避免留一条无解的"未完成"）
+- `--capture-source`：声明图像来源。`screenshot`（屏幕截图）与 `photo`（手机翻拍）时，
+  像素级取证结论（贴纸轮廓、亮度台阶、定位图案等）只作提示、不计分——这类图的码元边缘
+  已被缩放压缩磨过，硬下结论容易误报。内容级结论（URL 规则、多码判定）不受影响。
+  别人随手发来的截图，建议加 `--capture-source screenshot`。
 
 全链路：decode → parse → static + net + page + forensic → score → report。
 net 模块默认严格模式（本机零出站），联网取证需在隔离环境或配置 QRGUARD_PROXY 代理。
@@ -126,6 +132,16 @@ python -m qrguard scan <图>
 代理不可达时报告会直接写明原因和代理地址，例如
 `代理 127.0.0.1:7890 不可达：端口拒绝连接 —— 代理客户端没启动，或端口填错`。
 代理不可达时程序**零直连回落**（不会偷偷直连目标），这是安全设计。
+
+**代理客户端活着但节点挂了**（v2rayN / Clash 最常见的坑）：进程在、端口在听、
+`CONNECT` 秒回 200，但隧道里一个字节都回不来。这时报告里所有联网项会一起
+TLS 握手超时。`--proxy auto` 会在开头直接点出来：
+
+```
+[proxy] 跳过 1 个候选（CONNECT 应答正常但隧道内无数据 —— 代理上游节点不可达，换个节点或更新订阅）：127.0.0.1:10808
+```
+
+解决办法在代理客户端里：**换节点或更新订阅**，qrguard 这边不用动任何东西。
 
 **姿势二：容器隔离环境**（P4 提供的加固镜像，非 root + 只读根 + 限额，需先装 Docker）
 

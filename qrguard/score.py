@@ -31,7 +31,6 @@ _DEFAULTS: dict = {
     "thresholds": {"safe_max": 24, "suspicious_max": 59},
     "veto": [
         "BLACKLIST_HIT",
-        "MULTI_CODE_DIFFERENT_DOMAIN",
         "MULTI_CODE_OVERLAP",
     ],
     "page_weights": {
@@ -51,6 +50,9 @@ _DEFAULTS: dict = {
     "trusted_domains": [],
     "trusted_schemes": [],
     "trusted_min_weight": 25,
+    "rule_overrides": {
+        "MULTI_CODE_DIFFERENT_DOMAIN": 30,
+    },
 }
 
 
@@ -64,6 +66,7 @@ def _load_config() -> dict:
         "trusted_domains": list(_DEFAULTS["trusted_domains"]),
         "trusted_schemes": list(_DEFAULTS["trusted_schemes"]),
         "trusted_min_weight": _DEFAULTS["trusted_min_weight"],
+        "rule_overrides": dict(_DEFAULTS["rule_overrides"]),
     }
     try:
         data = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -91,6 +94,11 @@ def _load_config() -> dict:
             cfg[key] = [str(x).strip().lower() for x in val if str(x).strip()]
     if isinstance(data.get("trusted_min_weight"), (int, float)):
         cfg["trusted_min_weight"] = int(data["trusted_min_weight"])
+    ro = data.get("rule_overrides")
+    if isinstance(ro, dict):
+        for rid, w in ro.items():
+            if isinstance(w, (int, float)):
+                cfg["rule_overrides"][str(rid)] = int(w)
     return cfg
 
 
@@ -102,11 +110,15 @@ def _as_weight(value: object) -> int:
         return 0
 
 
-def _normalize(findings: list, page_weights: dict) -> tuple[list, list]:
+def _normalize(findings: list, page_weights: dict, rule_overrides: dict | None = None) -> tuple[list, list]:
     """拆出 UNVERIFIABLE，补 page 标记分值，按 (module, rule_id, evidence) 去重。
+
+    rule_overrides：P7 对任意模块规则权重的最终收编（覆盖各模块自报权重）。
+    这样调整权重不必改动别人的配置文件，避免分支冲突。
 
     返回 (weighted_findings, unverifiable_findings)，均保留原始字段。
     """
+    overrides = rule_overrides or {}
     seen: set = set()
     weighted: list = []
     unverifiable: list = []
@@ -141,6 +153,9 @@ def _normalize(findings: list, page_weights: dict) -> tuple[list, list]:
         # page 模块按契约上交 weight=0 标记 → 用配置表收编分值
         if w == 0 and module == "page" and rule_id in page_weights:
             w = _as_weight(page_weights[rule_id])
+        # P7 最终收编：覆盖各模块自报权重
+        if rule_id in overrides:
+            w = _as_weight(overrides[rule_id])
         entry["weight"] = w
         weighted.append(entry)
     return weighted, unverifiable
@@ -214,7 +229,7 @@ def score(findings: list, context: dict | None = None) -> dict:
     non_http_only = _all_non_http(parsed_list)
     trusted_min = cfg["trusted_min_weight"]
 
-    weighted, unverifiable = _normalize(findings, cfg["page_weights"])
+    weighted, unverifiable = _normalize(findings, cfg["page_weights"], cfg["rule_overrides"])
 
     # 区分"查不了"与"该维度不适用"：
     #  - 模块自报 not_applicable=True（如严格模式禁止本机 DNS 解析、非 http 内容无落地页）
@@ -247,7 +262,13 @@ def score(findings: list, context: dict | None = None) -> dict:
     # 分数高优先展示，同分按规则名稳定排序；已豁免的排最后
     reasons.sort(key=lambda r: (r["exempt"], -r["weight"], r["rule_id"]))
 
-    veto_hits = [r["rule_id"] for r in reasons if r["rule_id"] in veto_set]
+    # 否决判定：只看有效计分的规则。被收编为 0 分（仅提示）的规则不构成否决，
+    # 可信豁免的弱信号同理。
+    veto_hits = [
+        r["rule_id"]
+        for r in reasons
+        if r["rule_id"] in veto_set and r["weight"] > 0 and not r["exempt"]
+    ]
     if veto_hits:
         level = "high"
         total = cap

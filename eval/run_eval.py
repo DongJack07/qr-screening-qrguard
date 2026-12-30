@@ -89,6 +89,28 @@ def build_image(spec: dict, workdir: Path, sample_id: str) -> Path:
         canvas.paste(imgs[0], (30, 30))
         canvas.paste(imgs[1], (300, 170))
         canvas.save(path)
+    elif kind == "screenshot":
+        # 真实场景：别人随手截一张图发过来。网页排版 + 小码 + 缩放转发压缩。
+        img, _ = _qr_img(_expand(spec["payload"]))
+        page = Image.new("RGB", (900, 600), "white")
+        ImageDraw.Draw(page).text((30, 30), "扫码领券 立即抢购", fill=(20, 20, 20))
+        code_px = int(spec.get("code_px", 180))
+        page.paste(img.resize((code_px, code_px), Image.LANCZOS), (360, 210))
+        page.save(path)
+    elif kind == "degraded":
+        # 降质样本：先造一张有贴纸/结构的图，再缩放+重压缩模拟转发
+        img, _ = _qr_img(_expand(spec["payload"]))
+        canvas = Image.new("RGB", (800, 800), (25, 70, 130))
+        canvas.paste(img, (215, 215))
+        scale = float(spec.get("scale", 0.35))
+        canvas = canvas.resize(
+            (max(1, int(canvas.width * scale)), max(1, int(canvas.height * scale))),
+            Image.LANCZOS,
+        )
+        quality = int(spec.get("jpeg_quality", 60))
+        path = workdir / f"{sample_id}.jpg"
+        canvas.save(path, "JPEG", quality=quality)
+        return path
     else:
         raise ValueError(f"未知 image.kind: {kind}")
     return path
@@ -115,6 +137,10 @@ def run_sample(sample: dict, workdir: Path, include_net: bool) -> dict:
         codes[0] = dict(codes[0], ec_level=str(inject_ec))
 
     context = {"image_path": str(img_path), "codes": codes}
+    # 样本可声明图像来源（screenshot/photo/file），对应 P6 的像素级降权规则
+    capture_source = sample.get("capture_source")
+    if capture_source:
+        context["capture_source"] = str(capture_source)
     findings: list = []
     parsed_list: list = []
     seen_texts: set = set()
@@ -146,6 +172,14 @@ def run_sample(sample: dict, workdir: Path, include_net: bool) -> dict:
     if exp_level and not (include_net and not needs_net) and result["level"] != exp_level:
         status = "fail"
         level_note = f"level {result['level']} != 期望 {exp_level}"
+
+    # expect_max_score：像素级取证不应给出硬结论的样本（截图/降质）用它卡上限。
+    # 目的：这些场景下宁可"不下结论"，也不要把截图瑕疵当成风险证据。
+    max_score = sample.get("expect_max_score")
+    if isinstance(max_score, (int, float)) and result["score"] > max_score:
+        status = "fail"
+        note = f"score {result['score']} > 上限 {max_score}"
+        level_note = f"{level_note}; {note}" if level_note else note
 
     return {
         "id": sid,

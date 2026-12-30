@@ -6,6 +6,15 @@
 - 实现提交：`ba95fb5`；本工作日志单独追加提交。
 - 认领边界：仅实现/新增 P6 自身文件，未改动 `docs/interfaces.md`、`README.md`、`qrguard/score.py`、`qrguard/report.py`、`qrguard/__main__.py`、`qrguard/rules/rules.yaml`，也未改动 B/C/D/E/A 已完成的解码、解析、静态、网络、页面代码与测试。`requirements.txt` 未改动，未引入新依赖。
 
+> **2026-12-30 队长补充（作废说明）**：本文档记录的原始实现里，以下三条**画面比例类**
+> 规则已按队长要求作废，相关代码、开关、权重与阈值均已移除（详见 `docs/forensic.md`
+> 「已作废的规则」一节）：`QR_QUAD_IRREGULAR`（四边形角度/边长比例）、
+> `STRUCTURE_FINDER_INVALID`（定位图案 7×7 / 1:1:3:1:1）、
+> `QUIET_ZONE_MISSING`（静区模块数与浅色占比）。
+> 理由：真实用法是"别人随手截一张图发过来让我扫"，截图/转发/裁边必然让画面比例走形，
+> 这类判断在主场景里只会稳定制造误报。下文提到这三条的部分为**历史实现记录**，
+> 当前代码不再产出对应 finding。
+
 ## 一、交付文件清单
 
 1. `qrguard/detect/forensic.py`：实现 `detect(parsed, context) -> list[dict]`，替代原 `NotImplementedError("P6 未实现：主人 F")` 骨架，覆盖 D5a–D5e。

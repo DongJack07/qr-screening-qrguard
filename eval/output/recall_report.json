@@ -1,8 +1,8 @@
 {
   "summary": {
-    "total": 22,
-    "evaluated": 20,
-    "passed": 20,
+    "total": 24,
+    "evaluated": 22,
+    "passed": 22,
     "failed": 0,
     "skipped_net": 2,
     "overall_sample_pass_rate": 1.0
@@ -34,8 +34,8 @@
     },
     {
       "rule_id": "IP_LITERAL",
-      "expected_in": 1,
-      "hit": 1,
+      "expected_in": 2,
+      "hit": 2,
       "recall": 1.0
     },
     {
@@ -87,12 +87,6 @@
       "recall": 1.0
     },
     {
-      "rule_id": "QUIET_ZONE_MISSING",
-      "expected_in": 1,
-      "hit": 1,
-      "recall": 1.0
-    },
-    {
       "rule_id": "SENSITIVE_KEYWORD",
       "expected_in": 1,
       "hit": 1,
@@ -134,7 +128,7 @@
       "id": "s03_ip_literal",
       "title": "IP 直连",
       "status": "pass",
-      "score": 40,
+      "score": 35,
       "level": "suspicious",
       "hit": [
         "IP_LITERAL",
@@ -151,7 +145,7 @@
       "id": "s04_ip_brand_prefix",
       "title": "品牌前缀拼在 IP 前伪装域名",
       "status": "pass",
-      "score": 55,
+      "score": 50,
       "level": "suspicious",
       "hit": [
         "IP_BRAND_PREFIX",
@@ -226,7 +220,7 @@
       "id": "s09_sensitive_keyword",
       "title": "URL 含仿冒诱导词（中文）",
       "status": "pass",
-      "score": 15,
+      "score": 10,
       "level": "safe",
       "hit": [
         "SENSITIVE_KEYWORD"
@@ -240,7 +234,7 @@
       "id": "s10_at_trap",
       "title": "@ 陷阱：品牌在前真身在 @ 后",
       "status": "pass",
-      "score": 45,
+      "score": 40,
       "level": "suspicious",
       "hit": [
         "AT_TRAP",
@@ -316,15 +310,15 @@
       "id": "s15_multi_code_diff_domain",
       "title": "一图两码指向不同注册域",
       "status": "pass",
-      "score": 100,
-      "level": "high",
+      "score": 45,
+      "level": "suspicious",
       "hit": [
         "MULTI_CODE_DIFFERENT_DOMAIN",
-        "SENSITIVE_KEYWORD"
+        "SENSITIVE_KEYWORD_HOST"
       ],
       "missing": [],
       "extras": [
-        "SENSITIVE_KEYWORD"
+        "SENSITIVE_KEYWORD_HOST"
       ],
       "level_note": "",
       "unverifiable_count": 0
@@ -336,24 +330,7 @@
       "score": 100,
       "level": "high",
       "hit": [
-        "MULTI_CODE_OVERLAP",
-        "QUIET_ZONE_MISSING"
-      ],
-      "missing": [],
-      "extras": [
-        "QUIET_ZONE_MISSING"
-      ],
-      "level_note": "",
-      "unverifiable_count": 0
-    },
-    {
-      "id": "s17_quiet_zone_missing",
-      "title": "静区被裁掉",
-      "status": "pass",
-      "score": 10,
-      "level": "safe",
-      "hit": [
-        "QUIET_ZONE_MISSING"
+        "MULTI_CODE_OVERLAP"
       ],
       "missing": [],
       "extras": [],
@@ -364,8 +341,8 @@
       "id": "s18_logo_ec_inconsistent",
       "title": "大 logo 但声明低纠错级别（二次合成线索）",
       "status": "pass",
-      "score": 60,
-      "level": "high",
+      "score": 55,
+      "level": "suspicious",
       "hit": [
         "LOGO_EC_INCONSISTENT",
         "LOGO_OCCLUSION_DETECTED",
@@ -416,6 +393,57 @@
       "id": "s20_phishing_page",
       "status": "skipped",
       "reason": "requires_net"
+    },
+    {
+      "id": "s22_screenshot_webpage",
+      "title": "场景：别人发来的网页截图（900x600 页面 + 180px 小码）",
+      "status": "pass",
+      "score": 0,
+      "level": "safe",
+      "hit": [],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s23_screenshot_malicious_url",
+      "title": "场景：截图里的恶意 URL（内容层结论仍要出，像素层不下结论）",
+      "status": "pass",
+      "score": 35,
+      "level": "suspicious",
+      "hit": [
+        "IP_LITERAL",
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s24_screenshot_sticker",
+      "title": "场景：截图里的贴纸码（像素级线索只作提示，不计分）",
+      "status": "pass",
+      "score": 0,
+      "level": "safe",
+      "hit": [
+        "LOGO_OCCLUSION_DETECTED",
+        "STICKER_ELA_RECTANGLE",
+        "STICKER_OUTER_CONTOUR",
+        "STICKER_TONE_STEP"
+      ],
+      "missing": [],
+      "extras": [
+        "LOGO_OCCLUSION_DETECTED",
+        "STICKER_ELA_RECTANGLE",
+        "STICKER_OUTER_CONTOUR",
+        "STICKER_TONE_STEP"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
     }
   ]
 }

@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 reports/
+output/
 *.egg-info/
 .vscode/
 .idea/

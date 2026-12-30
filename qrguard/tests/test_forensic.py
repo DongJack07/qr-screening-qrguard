@@ -184,33 +184,35 @@ class TestD5bSticker(ForensicTestBase):
         canvas.save(path, "PNG")
         return path
 
-    def test_quad_irregular_hits_and_photo_is_hint_only(self):
+    def test_ratio_based_rules_are_retired(self):
+        """画面比例类规则已按队长要求作废（2026-12-30）。
+
+        作废理由：真实用法是"别人随手截一张图发过来让我扫"，截图/转发必然走形，
+        比例类判断只会制造误报。本用例锁住"这些规则不再产出 finding"，
+        防止以后被重新加回来。
+        """
+        retired = (
+            "QR_QUAD_IRREGULAR",
+            "STRUCTURE_FINDER_INVALID",
+            "QUIET_ZONE_MISSING",
+        )
+        # 1) 配置里不应再有这些规则与开关
+        self.assertNotIn("D5b_quad_geometry", forensic._DEFAULTS["features"])
+        for rule_id in retired:
+            self.assertNotIn(rule_id, forensic._DEFAULTS["weights"])
+            self.assertNotIn(rule_id, forensic._PIXEL_RULES)
+
+        # 2) 即使构造出明显畸形的 position，也不再产出这些 finding
         path = _ROOT / "samples" / "normal.png"
         decoded = decode.decode_image(str(path))
         code = dict(decoded["codes"][0])
         code["position"] = [[40, 40], [380, 80], [330, 330], [40, 330]]
-        features = {key: False for key in forensic._DEFAULTS["features"]}
-        features["D5b_quad_geometry"] = True
         parsed = parse.parse_payload(code["text"])
-        findings = self.run_detect(path, parsed=parsed, codes=[code], forensic_features=features)
+        findings = self.run_detect(path, parsed=parsed, codes=[code])
         self.assert_contract(findings)
-        hit = self.by_rule(findings, "QR_QUAD_IRREGULAR")
-        self.assertEqual(len(hit), 1)
-        self.assertEqual(hit[0]["weight"], 10)
-        self.assertIn("最大角度偏离", hit[0]["evidence"])
-        self.assertIn("evidence_image", hit[0])
-
-        photo = self.run_detect(
-            path,
-            parsed=parsed,
-            codes=[code],
-            forensic_features=features,
-            capture_source="photo",
-        )
-        self.assert_contract(photo)
-        hint = self.by_rule(photo, "QR_QUAD_IRREGULAR")[0]
-        self.assertEqual(hint["weight"], 0)
-        self.assertTrue(hint["reason"].startswith("（翻拍照片仅提示，不下结论）"))
+        ids = [f["rule_id"] for f in findings]
+        for rule_id in retired:
+            self.assertNotIn(rule_id, ids, f"{rule_id} 已作废，不应再产出")
 
     def test_colored_background_sticker_contour_and_tone_step(self):
         path = self._colored_sticker_png()
@@ -353,23 +355,17 @@ class TestD5cLogoCases(ForensicTestBase):
 
 
 class TestD5dStructure(ForensicTestBase):
-    def test_quiet_zone_cropped_is_flagged_and_photo_hint(self):
+    def test_cropped_quiet_zone_no_longer_flagged(self):
+        """静区检查已作废（2026-12-30 队长要求）：裁掉静区不再产出 finding。
+
+        真实场景里截图/转发常常顺手裁边，静区比例判断只会制造误报。
+        """
         qr, _ = self.qr_image("https://www.example.com/index.html")
         path = self.tmp / "no_quiet_zone.png"
         qr.crop((40, 40, 330, 330)).save(path, "PNG")
         findings = self.run_detect(path)
         self.assert_contract(findings)
-        hit = self.by_rule(findings, "QUIET_ZONE_MISSING")
-        self.assertEqual(len(hit), 1)
-        self.assertEqual(hit[0]["weight"], 10)
-        self.assertIn("静区采样浅色占比", hit[0]["evidence"])
-        self.assertIn("evidence_image", hit[0])
-
-        photo = self.run_detect(path, capture_source="photo")
-        self.assert_contract(photo)
-        hint = self.by_rule(photo, "QUIET_ZONE_MISSING")[0]
-        self.assertEqual(hint["weight"], 0)
-        self.assertTrue(hint["reason"].startswith("（翻拍照片仅提示，不下结论）"))
+        self.assertNotIn("QUIET_ZONE_MISSING", [f["rule_id"] for f in findings])
 
     def test_rotated_qr_passes_structure_checks(self):
         source = Image.open(_ROOT / "samples" / "normal.png").convert("RGB")
@@ -381,19 +377,11 @@ class TestD5dStructure(ForensicTestBase):
             findings = self.run_detect(path, codes=decoded["codes"])
             self.assertEqual(findings, [], f"旋转 {angle}° 不应误报结构问题")
 
-    def test_version_mismatch_invalid_finder_and_capacity_contradiction(self):
+    def test_version_capacity_contradiction_still_flagged(self):
+        """版本/数据量矛盾是逻辑问题（与画面无关），保留并继续检出。"""
         path = _ROOT / "samples" / "normal.png"
         decoded = decode.decode_image(str(path))
         base = decoded["codes"][0]
-
-        wrong_shape = dict(base, version=2, ec_level="M")
-        findings = self.run_detect(path, codes=[wrong_shape])
-        self.assert_contract(findings)
-        self.assertIn("STRUCTURE_FINDER_INVALID", [f["rule_id"] for f in findings])
-        finder = self.by_rule(findings, "STRUCTURE_FINDER_INVALID")[0]
-        self.assertEqual(finder["weight"], 20)
-        self.assertIn("定位图案模块匹配率", finder["evidence"])
-        self.assertIn("evidence_image", finder)
 
         too_small = dict(base, version=1, ec_level="L")
         capacity_findings = self.run_detect(path, codes=[too_small])

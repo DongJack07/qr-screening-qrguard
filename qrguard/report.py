@@ -98,6 +98,10 @@ def _normalize(result) -> dict:
     reasons = [_entry(x) for x in (r.get("reasons") or []) if isinstance(x, dict)]
     unverifiable = [_entry(x) for x in (r.get("unverifiable") or []) if isinstance(x, dict)]
     blocked = [u for u in unverifiable if u.get("applicable", True)]
+    # weight=0 的线索（画质不足仅提示、可信豁免）不计分，单独成区展示，
+    # 避免用户把"提示"误读成"命中"。
+    scored = [x for x in reasons if x["weight"] > 0]
+    hints = [x for x in reasons if x["weight"] <= 0]
     return {
         "score": _to_int(r.get("score")),
         "level": level,
@@ -105,6 +109,8 @@ def _normalize(result) -> dict:
         "trusted": bool(r.get("trusted")),
         "verified": bool(r.get("verified", not blocked)),
         "reasons": reasons,
+        "scored": scored,
+        "hints": hints,
         "unverifiable": unverifiable,
     }
 
@@ -127,11 +133,10 @@ def _render_text(data: dict) -> str:
     if data.get("trusted"):
         lines.append(" 可信来源: 是（官方域名/应用 URI，弱信号与未完成检查已豁免）")
     lines.append("")
-    if data["reasons"]:
-        lines.append(f"[命中理由] 共 {len(data['reasons'])} 条（按权重排序）")
-        for r in data["reasons"]:
-            mark = "（已豁免）" if r.get("exempt") else ""
-            lines.append(f"  ! [{r['weight']:>3}] {r['rule_id']} ({r['module']}){mark}")
+    if data["scored"]:
+        lines.append(f"[命中理由] 共 {len(data['scored'])} 条（按权重排序）")
+        for r in data["scored"]:
+            lines.append(f"  ! [{r['weight']:>3}] {r['rule_id']} ({r['module']})")
             if r["reason"]:
                 lines.append(f"      {r['reason']}")
             if r["evidence"]:
@@ -139,6 +144,13 @@ def _render_text(data: dict) -> str:
     else:
         lines.append("[命中理由] 无")
     lines.append("")
+    if data["hints"]:
+        lines.append(f"[仅提示] 共 {len(data['hints'])} 条（不计分：画质不足或已豁免）")
+        for r in data["hints"]:
+            mark = "（已豁免）" if r.get("exempt") else ""
+            lines.append(f"  ~ [{r['weight']:>3}] {r['rule_id']} ({r['module']}){mark}")
+            if r["reason"]:
+                lines.append(f"      {r['reason']}")
     blocked = [u for u in data["unverifiable"] if u.get("applicable", True)]
     skipped = [u for u in data["unverifiable"] if not u.get("applicable", True)]
     if blocked:
@@ -182,7 +194,7 @@ def _e(text: object) -> str:
 def _render_html(data: dict) -> str:
     level = data["level"]
     rows = []
-    for r in data["reasons"]:
+    for r in data["scored"]:
         rows.append(
             "<tr>"
             f"<td class='w'>{r['weight']}</td>"
@@ -190,7 +202,17 @@ def _render_html(data: dict) -> str:
             f"<td>{_e(r['module'])}</td>"
             f"<td>{_e(r['reason'])}</td>"
             f"<td class='ev'>{_e(r['evidence'])}</td>"
-            f"<td>{'已豁免' if r.get('exempt') else ''}</td>"
+            "</tr>"
+        )
+    hint_rows = []
+    for r in data["hints"]:
+        hint_rows.append(
+            "<tr>"
+            f"<td class='w'>{r['weight']}</td>"
+            f"<td><code>{_e(r['rule_id'])}</code></td>"
+            f"<td>{_e(r['module'])}</td>"
+            f"<td>{_e(r['reason'])}</td>"
+            f"<td>{'已豁免' if r.get('exempt') else '仅提示，不计分'}</td>"
             "</tr>"
         )
     unv_rows = []
@@ -261,10 +283,15 @@ code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 {veto_html}
 {trusted_html}
 {unverified_html}
-<h2>命中理由（共 {len(data['reasons'])} 条）</h2>
+<h2>命中理由（共 {len(data['scored'])} 条）</h2>
 <table>
-<tr><th>权重</th><th>规则</th><th>模块</th><th>理由</th><th>证据</th><th>豁免</th></tr>
-{''.join(rows) if rows else "<tr><td colspan='6'>无</td></tr>"}
+<tr><th>权重</th><th>规则</th><th>模块</th><th>理由</th><th>证据</th></tr>
+{''.join(rows) if rows else "<tr><td colspan='5'>无</td></tr>"}
+</table>
+<h2>仅提示（不计分，共 {len(data['hints'])} 条）</h2>
+<table>
+<tr><th>权重</th><th>规则</th><th>模块</th><th>说明</th><th>性质</th></tr>
+{''.join(hint_rows) if hint_rows else "<tr><td colspan='5'>无</td></tr>"}
 </table>
 <h2>未完成的检查（查不了 ≠ 安全，共 {len(data['unverifiable'])} 条）</h2>
 <table>

@@ -24,8 +24,10 @@ D5e 支付码篡改（研究型）：仅当调用方通过 context 提供参考�
   的纠错级别/版本元数据时对原图做一次只读元数据探针（context codes 已带
   version/ec_level 时直接使用，不再解码）。
 * D5a 是图片级结论，按契约逐码调用时只在主码（codes[0]）那次调用输出，避免重复计分。
-* 翻拍照片（EXIF 相机标记或 context["capture_source"]="photo"）上，D5b/D5c/D5d/D5e
-  的像素线索一律 weight=0、理由前缀“仅提示、不下结论”；D5a 的解码内容结论不受影响。
+* 来源不可信时（翻拍照片：EXIF 相机标记或 context["capture_source"]="photo"；
+  屏幕截图：context["capture_source"]="screenshot"），D5b/D5c/D5d/D5e 的像素线索
+  一律 weight=0、理由前缀“仅提示、不下结论”；D5a 的解码内容结论不受影响。
+  只认调用方声明的来源，不自动猜测画质——猜不准就不下结论，而不是给一个可能被误读的分数。
 * 误报边界：印刷在彩色底上的普通二维码也可能出现“外轮廓/亮度台阶”；
   压缩过的正常 JPEG 可能出现 ELA 线索；低纠错级别配合较大 logo 不必然是恶意。
   这些都只是取证线索，最终等级由 P7 结合其他模块判断。准确率边界见 docs/forensic.md。
@@ -56,7 +58,6 @@ _DEFAULTS: dict = {
     "features": {
         "D5a_multi_code": True,
         "D5a_overlap": True,
-        "D5b_quad_geometry": True,
         "D5b_outer_contour": True,
         "D5b_tone_step": True,
         "D5b_ela": True,
@@ -67,22 +68,17 @@ _DEFAULTS: dict = {
     "weights": {
         "MULTI_CODE_DIFFERENT_DOMAIN": 60,
         "MULTI_CODE_OVERLAP": 60,
-        "QR_QUAD_IRREGULAR": 10,
         "STICKER_OUTER_CONTOUR": 25,
         "STICKER_TONE_STEP": 20,
         "STICKER_ELA_RECTANGLE": 20,
         "LOGO_OCCLUSION_DETECTED": 0,
         "LOGO_EC_INCONSISTENT": 45,
-        "STRUCTURE_FINDER_INVALID": 20,
-        "QUIET_ZONE_MISSING": 10,
         "QR_VERSION_CAPACITY_MISMATCH": 30,
         "PAYMENT_AMOUNT_REGION_CHANGED": 20,
         "PAYMENT_MERCHANT_REGION_CHANGED": 25,
     },
     "thresholds": {
         "overlap_min_ratio": 0.02,
-        "quad_max_angle_deviation_deg": 12.0,
-        "quad_max_side_ratio": 1.25,
         "work_max_dimension": 1400,
         "ela_max_dimension": 1200,
         "contour_min_median_gradient": 18.0,
@@ -107,10 +103,6 @@ _DEFAULTS: dict = {
         "logo_min_compactness": 0.30,
         "ec_capacity": {"L": 0.07, "M": 0.15, "Q": 0.25, "H": 0.30},
         "ec_tolerance": 0.02,
-        "finder_min_match": 0.85,
-        "finder_min_lines": 5,
-        "quiet_sample_modules": 3.5,
-        "quiet_min_light_fraction": 0.75,
         "payment_roi_min_mean_diff": 14.0,
         "payment_roi_min_changed_fraction": 0.05,
         "payment_roi_pixel_delta": 30,
@@ -118,18 +110,20 @@ _DEFAULTS: dict = {
     "evidence": {"enabled": True, "output_dir": "output/forensic"},
 }
 
-_PHOTO_HINT_RULES = frozenset({
-    "QR_QUAD_IRREGULAR",
+# 像素级规则集合：这些结论依赖图像像素的精细测量，
+# 当来源不可信（翻拍照片 / 屏幕截图）时只作提示，不下结论。
+_PIXEL_RULES = frozenset({
     "STICKER_OUTER_CONTOUR",
     "STICKER_TONE_STEP",
     "STICKER_ELA_RECTANGLE",
     "LOGO_OCCLUSION_DETECTED",
     "LOGO_EC_INCONSISTENT",
-    "STRUCTURE_FINDER_INVALID",
-    "QUIET_ZONE_MISSING",
     "PAYMENT_AMOUNT_REGION_CHANGED",
     "PAYMENT_MERCHANT_REGION_CHANGED",
 })
+
+# 兼容旧名（F 的测试与外部引用仍可用）
+_PHOTO_HINT_RULES = _PIXEL_RULES
 
 _EC_ORDER = ("L", "M", "Q", "H")
 _EVIDENCE_MAX_CHARS = 500
@@ -261,17 +255,23 @@ class _EvidenceSink:
 def _finish(
     rule_id: str,
     cfg: dict,
-    photo: bool,
+    degrade_note: str | None,
     reason: str,
     detail: str,
     sink: _EvidenceSink | None,
     extra_draw=None,
     image_override: Image.Image | None = None,
 ) -> dict:
+    """生成一条 finding。
+
+    degrade_note 非空时，若该规则属于像素级规则集（_PIXEL_RULES），权重归零并在
+    理由前加提示前缀——来源不可信（翻拍/截图），该像素级结论只作提示。
+    内容级规则（D5a 多码、版本容量矛盾）不受影响。
+    """
     weight = int(cfg["weights"].get(rule_id, 0))
-    if photo and rule_id in _PHOTO_HINT_RULES:
+    if degrade_note and rule_id in _PIXEL_RULES:
         weight = 0
-        reason = "（翻拍照片仅提示，不下结论）" + reason
+        reason = degrade_note + reason
     image_path = None
     if sink is not None:
         if image_override is not None:
@@ -526,13 +526,26 @@ def _bilinear(data: bytes, width: int, height: int, channels: int, x: float, y: 
     )
 
 
-def _is_photo(context: dict, source: _Source | None) -> bool:
+def _capture_source_hint(context: dict, source: _Source | None) -> str | None:
+    """返回像素级规则的降权提示前缀；None 表示不降权（按常规结论输出）。
+
+    只认两种"来源已知且像素不可信"的情况：
+      翻拍照片  —— 拍摄角度/摩尔纹/反光让像素级量测不可靠；
+      屏幕截图  —— 截图经缩放与压缩，码元边缘已被抹开。
+
+    两者都由调用方声明（context["capture_source"]）或由 EXIF 相机标记推断，
+    不做画质猜测：猜不准就宁可不下结论，而不是给一个可能被误读的分数。
+    """
     explicit = str(context.get("capture_source") or "").strip().lower()
     if explicit in ("photo", "camera", "mobile_photo", "翻拍"):
-        return True
-    if explicit in ("screenshot", "screen", "file", "synthetic"):
-        return False
-    return bool(source is not None and source.camera_exif)
+        return "（翻拍照片仅提示，不下结论）"
+    if explicit in ("screenshot", "screen", "截图", "截屏"):
+        return "（屏幕截图仅提示，不下结论）"
+    if explicit in ("file", "synthetic", "原始文件"):
+        return None
+    if source is not None and source.camera_exif:
+        return "（翻拍照片仅提示，不下结论）"
+    return None
 
 
 def _rectify(source: _Source, quad, out_size: int) -> Image.Image:
@@ -1062,16 +1075,6 @@ def _percentile_from_hist(hist: list[int], percentile: float, total: int) -> int
     return len(hist) - 1
 
 
-def _rect_levels(rect: Image.Image) -> tuple[int, int]:
-    gray = rect.convert("L")
-    hist = gray.histogram()
-    total = gray.width * gray.height
-    return (
-        _percentile_from_hist(hist, 10, total),
-        _percentile_from_hist(hist, 90, total),
-    )
-
-
 def _analyze_logo(rect: Image.Image, th: dict) -> dict:
     rgb = rect.convert("RGB")
     n = rgb.width
@@ -1177,125 +1180,6 @@ def _needed_ec_level(ratio: float, capacities: dict) -> str:
         if capacity is not None and ratio <= float(capacity) + 1e-12:
             return level
     return ">H"
-
-
-# ---------------------------------------------------------------------------
-# D5d：结构合法性
-# ---------------------------------------------------------------------------
-
-
-def _module_matrix(rect: Image.Image, modules: int, dark_level: int, light_level: int):
-    n = rect.width
-    gray = rect.convert("L").tobytes()
-    threshold = (dark_level + light_level) / 2.0
-    matrix = []
-    for row in range(modules):
-        line = []
-        cy = (row + 0.5) * n / modules - 0.5
-        for col in range(modules):
-            cx = (col + 0.5) * n / modules - 0.5
-            value = _bilinear(gray, n, n, 1, cx, cy)
-            line.append(bool(value is not None and value < threshold))
-        matrix.append(line)
-    return matrix
-
-
-def _rotate_cw(matrix):
-    return [list(row) for row in zip(*matrix[::-1])]
-
-
-def _finder_expected(r: int, c: int) -> bool:
-    if r in (0, 6) or c in (0, 6):
-        return True
-    if r in (1, 5) or c in (1, 5):
-        return False
-    return 2 <= r <= 4 and 2 <= c <= 4
-
-
-def _run_lengths(bits: list[bool]) -> list[int]:
-    runs: list[int] = []
-    for bit in bits:
-        if runs and bit == last:
-            runs[-1] += 1
-        else:
-            runs.append(1)
-        last = bit
-    return runs
-
-
-def _assess_finder_patterns(matrix, modules: int, th: dict) -> dict:
-    variants = []
-    for mirror in (False, True):
-        base = [list(reversed(row)) for row in matrix] if mirror else matrix
-        for rotation in range(4):
-            cand = base
-            for _ in range(rotation):
-                cand = _rotate_cw(cand)
-            variants.append((f"{'mirror-' if mirror else ''}r{rotation * 90}", cand))
-    best = None
-    for name, mat in variants:
-        matches = 0
-        total = 0
-        for top, left in ((0, 0), (0, modules - 7), (modules - 7, 0)):
-            for r in range(7):
-                for c in range(7):
-                    total += 1
-                    if bool(mat[top + r][left + c]) == _finder_expected(r, c):
-                        matches += 1
-        lines_ok = 0
-        ratios: list[list[int]] = []
-        for top, left in ((0, 0), (0, modules - 7), (modules - 7, 0)):
-            row_bits = [bool(mat[top + 3][left + c]) for c in range(7)]
-            col_bits = [bool(mat[top + r][left + 3]) for r in range(7)]
-            for bits in (row_bits, col_bits):
-                runs = _run_lengths(bits)
-                ratios.append(runs)
-                if runs == [1, 1, 3, 1, 1]:
-                    lines_ok += 1
-        score = (matches, lines_ok)
-        if best is None or score > (best["matches"], best["lines_ok"]):
-            best = {
-                "symmetry": name,
-                "matches": matches,
-                "total": total,
-                "match_ratio": matches / float(max(1, total)),
-                "lines_ok": lines_ok,
-                "lines_total": 6,
-                "ratios": ratios,
-            }
-    return best
-
-
-def _assess_quiet_zone(source: _Source, quad_work, modules: int, dark_level: int, light_level: int, th: dict):
-    sides = _side_lengths(quad_work)
-    module = sum(sides) / 4.0 / float(modules)
-    orient = 1.0 if _signed_area(quad_work) >= 0 else -1.0
-    threshold = (dark_level + light_level) / 2.0
-    max_modules = float(th["quiet_sample_modules"])
-    offsets = [0.25 + (max_modules - 0.25) * k / 9.0 for k in range(10)]
-    tvals = [0.08 + 0.84 * k / 20.0 for k in range(21)]
-    fractions = []
-    for i in range(4):
-        a, b = quad_work[i], quad_work[(i + 1) % 4]
-        normal = _outward_normal(a, b, orient)
-        light = 0
-        total = 0
-        for t in tvals:
-            bx = a[0] + (b[0] - a[0]) * t
-            by = a[1] + (b[1] - a[1]) * t
-            for module_offset in offsets:
-                d = module_offset * module
-                total += 1
-                luma = source.sample_gray(bx + normal[0] * d, by + normal[1] * d)
-                if luma is not None and luma >= threshold:
-                    light += 1
-        fractions.append(light / float(max(1, total)))
-    return {
-        "module_px": module,
-        "fractions": fractions,
-        "min_fraction": min(fractions),
-        "all_sides": fractions,
-    }
 
 
 def _qr_data_codewords(version: int, ec: str) -> int:
@@ -1481,7 +1365,6 @@ def detect(parsed: dict, context: dict | None = None) -> list:
         return findings
 
     visual_keys = (
-        "D5b_quad_geometry",
         "D5b_outer_contour",
         "D5b_tone_step",
         "D5b_ela",
@@ -1500,7 +1383,6 @@ def detect(parsed: dict, context: dict | None = None) -> list:
         )
         return findings
 
-    photo = _is_photo(context, source)
     work_quad = [(x * source.scale, y * source.scale) for x, y in quad]
     metrics = _quad_metrics(quad)
 
@@ -1523,33 +1405,21 @@ def detect(parsed: dict, context: dict | None = None) -> list:
     rect_size = max(64, int(th["logo_rect_size"]))
     rect_cache: dict = {}
 
+    # ---- 像素级规则的降权：只认"来源已知不可信"，不猜画质 ----
+    # 真实用法是"别人随手截一张图发过来让我扫"，这类图的像素已被缩放/压缩，
+    # 贴纸轮廓、亮度台阶、定位图案匹配都可能误判。来源为翻拍照片或屏幕截图时，
+    # 像素级结论一律降为仅提示；内容级结论（D5a 多码）不受影响。
+    degrade_note: str | None = _capture_source_hint(context, source)
+    full_degrade_note: str | None = degrade_note
+
     def get_rect() -> Image.Image:
         if "rect" not in rect_cache:
             rect_cache["rect"] = _rectify(source, quad, rect_size)
         return rect_cache["rect"]
 
-    # ---- D5b-1：四边形规整度 ----
-    if features.get("D5b_quad_geometry"):
-        max_angle = float(th["quad_max_angle_deviation_deg"])
-        max_ratio = float(th["quad_max_side_ratio"])
-        if metrics["max_angle_deviation"] > max_angle or metrics["side_ratio"] > max_ratio:
-            def draw_quad(draw, img):
-                width_px = max(3, round(max(img.size) / 350))
-                draw.line(quad + [quad[0]], fill=(255, 40, 40), width=width_px)
-
-            findings.append(
-                _finish(
-                    "QR_QUAD_IRREGULAR",
-                    cfg,
-                    photo,
-                    "二维码位置框四边形不规整（角度/边长偏离矩形），疑似翘边或错位覆盖",
-                    f"最大角度偏离 {metrics['max_angle_deviation']:.1f}°，最长/最短边 {metrics['side_ratio']:.2f}",
-                    sink,
-                    draw_quad,
-                )
-            )
-
-    # ---- D5b-2/3：码外第二轮廓 + 亮度/色温台阶 ----
+    # ---- D5b：码外第二轮廓 + 亮度/色温台阶 ----
+    # 注：原 D5b_quad_geometry（四边形角度/边长比例）已按队长要求作废 ——
+    # 画面比例类判断在截图/转发场景必然走形，只能制造误报。
     contour = None
     if features.get("D5b_outer_contour") or features.get("D5b_tone_step"):
         contour = _find_outer_contour(source, work_quad, module_work, th)
@@ -1567,7 +1437,7 @@ def detect(parsed: dict, context: dict | None = None) -> list:
             _finish(
                 "STICKER_OUTER_CONTOUR",
                 cfg,
-                photo,
+                degrade_note,
                 "码符号外出现与码边平行的第二条矩形轮廓，疑似贴纸/覆盖层边界",
                 f"外轮廓距码边约 {contour['distance_px'] / source.scale:.1f}px"
                 f"（{contour['distance_modules']:.1f} 模块），命中 {len(contour['sides'])} 边：{sides_text}",
@@ -1588,7 +1458,7 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                 _finish(
                     "STICKER_TONE_STEP",
                     cfg,
-                    photo,
+                    degrade_note,
                     "贴纸边距区域与外部背景存在亮度/色温台阶，疑似后贴覆盖层",
                     f"命中 {tone['hit_sides']}/4 边；中位亮度差 ΔL={tone['median_delta_luma']:.1f}，"
                     f"通道差 ΔRGB={tone['median_delta_rgb']:.1f}，色温差 Δ(R-B)={tone['median_delta_warmth']:.1f}",
@@ -1605,7 +1475,7 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                 _finish(
                     "STICKER_ELA_RECTANGLE",
                     cfg,
-                    photo,
+                    degrade_note,
                     "JPEG 重存误差在码外沿矩形边界集中，疑似二次压缩/拼接痕迹",
                     f"ELA 矩形边界距码边约 {ela['distance_px']:.0f}px（{ela['distance_modules']:.1f} 模块），"
                     f"命中 {len(ela['sides'])} 边，误差峰值中位 {ela['median_peak']:.1f}，为基线 {ela['median_ratio']:.1f} 倍",
@@ -1651,7 +1521,7 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                     _finish(
                         "LOGO_OCCLUSION_DETECTED",
                         cfg,
-                        photo,
+                        degrade_note,
                         "二维码中心检测到非码元色块（疑似 logo/贴图遮挡）",
                         f"中心遮挡面积约 {ratio:.1%}，按面积近似至少需 {needed} 级纠错；"
                         f"声明纠错级别 {ec_declared}（近似容量 {declared_cap:.0%}），"
@@ -1665,7 +1535,7 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                         _finish(
                             "LOGO_EC_INCONSISTENT",
                             cfg,
-                            photo,
+                            degrade_note,
                             "中心遮挡面积超过声明纠错级别的近似容量却仍可解码，疑似二次合成/异常拼接",
                             f"遮挡约 {ratio:.1%} > 声明 {ec_declared} 级近似容量 {declared_cap:.0%}"
                             f"（含 {float(th['ec_tolerance']):.0%} 测量余量），仍可解码文本 {len(str(current.get('text') or ''))} 字符",
@@ -1674,7 +1544,10 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                         )
                     )
 
-    # ---- D5d：结构合法性 ----
+    # ---- D5d：版本/数据量矛盾 ----
+    # 注：原 D5d 的定位图案 7×7 结构检查与静区采样检查已按队长要求作废 ——
+    # 两者都是"画面比例"类判断，在截图/转发场景必然走形，只能制造误报。
+    # 保留的是逻辑矛盾：声明的版本号装不下当前文本，这与人眼看到的画面无关。
     if features.get("D5d_structure"):
         if not meta or modules is None or meta.get("micro"):
             findings.append(
@@ -1684,65 +1557,6 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                 )
             )
         else:
-            rect = get_rect()
-            dark_level, light_level = _rect_levels(rect)
-            matrix = _module_matrix(rect, modules, dark_level, light_level)
-            finder = _assess_finder_patterns(matrix, modules, th)
-            if finder is not None and (
-                finder["match_ratio"] < float(th["finder_min_match"])
-                or finder["lines_ok"] < int(th["finder_min_lines"])
-            ):
-                def draw_finders(draw, img):
-                    width_px = max(3, round(max(img.size) / 350))
-                    boxes = (
-                        (0.0, 0.0, 7.0 / modules, 7.0 / modules),
-                        (1.0 - 7.0 / modules, 0.0, 1.0, 7.0 / modules),
-                        (0.0, 1.0 - 7.0 / modules, 7.0 / modules, 1.0),
-                    )
-                    for u1, v1, u2, v2 in boxes:
-                        poly = [
-                            _map_uv(quad, u1, v1),
-                            _map_uv(quad, u2, v1),
-                            _map_uv(quad, u2, v2),
-                            _map_uv(quad, u1, v2),
-                        ]
-                        draw.line(poly + [poly[0]], fill=(255, 60, 60), width=width_px)
-
-                findings.append(
-                    _finish(
-                        "STRUCTURE_FINDER_INVALID",
-                        cfg,
-                        photo,
-                        "三个定位图案不符合标准 QR 的 7×7 结构/1:1:3:1:1 比例，疑似破损或异常生成",
-                        f"定位图案模块匹配率 {finder['match_ratio']:.1%}（{finder['matches']}/{finder['total']}），"
-                        f"中心扫描线 1:1:3:1:1 命中 {finder['lines_ok']}/{finder['lines_total']}，"
-                        f"最佳对齐 {finder['symmetry']}，实测比例 {finder['ratios'][:3]}",
-                        sink,
-                        draw_finders,
-                    )
-                )
-            quiet = _assess_quiet_zone(source, work_quad, modules, dark_level, light_level, th)
-            if quiet["min_fraction"] < float(th["quiet_min_light_fraction"]):
-                max_modules = float(th["quiet_sample_modules"])
-
-                def draw_quiet(draw, img):
-                    width_px = max(3, round(max(img.size) / 350))
-                    outer = _offset_quad(quad, max_modules * (metrics["mean_side"] / float(modules)))
-                    draw.line(outer + [outer[0]], fill=(255, 210, 0), width=width_px)
-
-                findings.append(
-                    _finish(
-                        "QUIET_ZONE_MISSING",
-                        cfg,
-                        photo,
-                        "二维码静区（白边）不足或已被裁掉，可能影响识读或为局部截取图",
-                        "四边静区采样浅色占比 "
-                        + "/".join(f"{value:.0%}" for value in quiet["fractions"])
-                        + f"；最低 {quiet['min_fraction']:.0%}（阈值 {float(th['quiet_min_light_fraction']):.0%}）",
-                        sink,
-                        draw_quiet,
-                    )
-                )
             version = int(meta["version"])
             ec = str(meta.get("ec") or "")
             text = str(current.get("text") or parsed.get("raw") or "")
@@ -1797,7 +1611,7 @@ def detect(parsed: dict, context: dict | None = None) -> list:
                     _finish(
                         item["rule_id"],
                         cfg,
-                        photo,
+                        full_degrade_note,
                         f"支付码{region_cn}与参考模板像素差异显著（研究型线索，不等同于篡改结论）",
                         f"payment_app={parsed.get('payment_app')}；{region_cn} ROI={item['box_norm']}，"
                         f"灰度平均绝对差 {item['mean_diff']:.1f}/255，"

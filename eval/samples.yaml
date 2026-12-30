@@ -122,8 +122,10 @@ samples:
       kind: multi_qr
       payloads: ["https://example.com/", "https://www.bank.cn/pay"]
     expect_rules: [MULTI_CODE_DIFFERENT_DOMAIN]
-    expect_level: high
-    tags: [forensic, d5a]
+    # 2026-12-30：该规则由 60 分一票否决收编为 30 分，不再直接判 high。
+    # 真实场景里海报/网页截图并排放两个码是排版常态，不是攻击证据。
+    expect_level: suspicious
+    tags: [forensic, d5a, scoring]
 
   - id: s16_multi_code_overlap
     title: 两码叠贴位置框相交
@@ -134,11 +136,7 @@ samples:
     expect_level: high
     tags: [forensic, d5a]
 
-  - id: s17_quiet_zone_missing
-    title: 静区被裁掉
-    image: {kind: qr_border0, payload: "https://example.com/"}
-    expect_rules: [QUIET_ZONE_MISSING]
-    tags: [forensic, d5d]
+  # s17 静区被裁样本已移除：静区比例检查于 2026-12-30 按队长要求作废
 
   - id: s18_logo_ec_inconsistent
     title: 大 logo 但声明低纠错级别（二次合成线索）
@@ -179,3 +177,35 @@ samples:
     expect_rules: [CROSS_DOMAIN_FORM, BRAND_IMPERSONATION]
     requires_net: true
     tags: [page, net]
+
+  # ========== 真实使用场景：截图 / 降质转发 ==========
+  # 场景说明（2026-12-30 队长补充）：真实用法是"别人随手截一张图发过来让我扫"。
+  # 这类输入的像素已被缩放与压缩，像素级取证不可靠 —— 所以由调用方声明来源
+  # （capture_source: screenshot），像素级结论只作提示、不计分。
+  # 这些样本验的是"别把截图瑕疵当成风险证据"，而不是"必须检出某个规则"。
+
+  - id: s22_screenshot_webpage
+    title: 场景：别人发来的网页截图（900x600 页面 + 180px 小码）
+    image: {kind: screenshot, payload: "https://www.example.com/index.html", code_px: 180}
+    capture_source: screenshot
+    expect_rules: []
+    expect_max_score: 0
+    tags: [scene, screenshot]
+
+  - id: s23_screenshot_malicious_url
+    title: 场景：截图里的恶意 URL（内容层结论仍要出，像素层不下结论）
+    image: {kind: screenshot, payload: "http://45.32.1.7/login"}
+    capture_source: screenshot
+    expect_rules: [IP_LITERAL]
+    # 上限按"内容层规则的满分"给：IP_LITERAL 25 + SENSITIVE_KEYWORD 15 = 40。
+    # 像素层若被误当成风险证据，分数会明显超过这个上限。
+    expect_max_score: 40
+    tags: [scene, screenshot, static]
+
+  - id: s24_screenshot_sticker
+    title: 场景：截图里的贴纸码（像素级线索只作提示，不计分）
+    image: {kind: degraded, payload: "https://www.example.com/index.html", scale: 0.5, jpeg_quality: 70}
+    capture_source: screenshot
+    expect_rules: []
+    expect_max_score: 0
+    tags: [scene, screenshot, forensic]

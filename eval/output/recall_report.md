@@ -1,6 +1,6 @@
 # P8 召回率报告
 
-- 样本总数：22（评测 20，通过 20，失败 0，联网跳过 2）
+- 样本总数：24（评测 22，通过 22，失败 0，联网跳过 2）
 - 样本通过率：100.0%
 - 联网样本：默认跳过（net/page 召回由 D/E mock 套件背书）
 
@@ -12,7 +12,7 @@
 | CHEAP_TLD | 1 | 1 | 100% |
 | EXCESSIVE_ENCODING | 1 | 1 | 100% |
 | IP_BRAND_PREFIX | 1 | 1 | 100% |
-| IP_LITERAL | 1 | 1 | 100% |
+| IP_LITERAL | 2 | 2 | 100% |
 | LOGO_EC_INCONSISTENT | 1 | 1 | 100% |
 | MULTI_CODE_DIFFERENT_DOMAIN | 1 | 1 | 100% |
 | MULTI_CODE_OVERLAP | 1 | 1 | 100% |
@@ -21,7 +21,6 @@
 | NONSTANDARD_PORT | 1 | 1 | 100% |
 | OVERLONG_URL | 1 | 1 | 100% |
 | PUNYCODE_IDN | 1 | 1 | 100% |
-| QUIET_ZONE_MISSING | 1 | 1 | 100% |
 | SENSITIVE_KEYWORD | 1 | 1 | 100% |
 | SHORT_LINK | 1 | 1 | 100% |
 
@@ -31,26 +30,28 @@
 |---|---|---|---|---|---|
 | s01_benign_example | ✅ | 0/safe | - | - | - |
 | s02_benign_wifi | ✅ | 0/safe | - | - | - |
-| s03_ip_literal | ✅ | 40/suspicious | IP_LITERAL, SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
-| s04_ip_brand_prefix | ✅ | 55/suspicious | IP_BRAND_PREFIX, MULTI_SUBDOMAIN, SENSITIVE_KEYWORD | - | MULTI_SUBDOMAIN, SENSITIVE_KEYWORD |
+| s03_ip_literal | ✅ | 35/suspicious | IP_LITERAL, SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
+| s04_ip_brand_prefix | ✅ | 50/suspicious | IP_BRAND_PREFIX, MULTI_SUBDOMAIN, SENSITIVE_KEYWORD | - | MULTI_SUBDOMAIN, SENSITIVE_KEYWORD |
 | s05_punycode_idn | ✅ | 25/suspicious | PUNYCODE_IDN | - | - |
 | s06_multi_subdomain | ✅ | 15/safe | MULTI_SUBDOMAIN | - | - |
 | s07_short_link | ✅ | 30/suspicious | SHORT_LINK | - | - |
 | s08_cheap_tld | ✅ | 20/safe | CHEAP_TLD | - | - |
-| s09_sensitive_keyword | ✅ | 15/safe | SENSITIVE_KEYWORD | - | - |
-| s10_at_trap | ✅ | 45/suspicious | AT_TRAP, SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
+| s09_sensitive_keyword | ✅ | 10/safe | SENSITIVE_KEYWORD | - | - |
+| s10_at_trap | ✅ | 40/suspicious | AT_TRAP, SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
 | s11_nonstandard_port | ✅ | 20/safe | NONSTANDARD_PORT | - | - |
 | s12_overlong_url | ✅ | 15/safe | OVERLONG_URL | - | - |
 | s13_excessive_encoding | ✅ | 20/safe | EXCESSIVE_ENCODING | - | - |
 | s14_multi_encoding | ✅ | 40/suspicious | EXCESSIVE_ENCODING, MULTI_ENCODING | - | EXCESSIVE_ENCODING |
-| s15_multi_code_diff_domain | ✅ | 100/high | MULTI_CODE_DIFFERENT_DOMAIN, SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
-| s16_multi_code_overlap | ✅ | 100/high | MULTI_CODE_OVERLAP, QUIET_ZONE_MISSING | - | QUIET_ZONE_MISSING |
-| s17_quiet_zone_missing | ✅ | 10/safe | QUIET_ZONE_MISSING | - | - |
-| s18_logo_ec_inconsistent | ✅ | 60/high | LOGO_EC_INCONSISTENT, LOGO_OCCLUSION_DETECTED, SENSITIVE_KEYWORD | - | LOGO_OCCLUSION_DETECTED, SENSITIVE_KEYWORD |
+| s15_multi_code_diff_domain | ✅ | 45/suspicious | MULTI_CODE_DIFFERENT_DOMAIN, SENSITIVE_KEYWORD_HOST | - | SENSITIVE_KEYWORD_HOST |
+| s16_multi_code_overlap | ✅ | 100/high | MULTI_CODE_OVERLAP | - | - |
+| s18_logo_ec_inconsistent | ✅ | 55/suspicious | LOGO_EC_INCONSISTENT, LOGO_OCCLUSION_DETECTED, SENSITIVE_KEYWORD | - | LOGO_OCCLUSION_DETECTED, SENSITIVE_KEYWORD |
 | s21_wechat_card | ✅ | 0/safe | - | - | - |
 | s22_wechat_official_account | ✅ | 0/safe | SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
 | s19_redirect_chain | 跳过(需联网) | - | - | - | - |
 | s20_phishing_page | 跳过(需联网) | - | - | - | - |
+| s22_screenshot_webpage | ✅ | 0/safe | - | - | - |
+| s23_screenshot_malicious_url | ✅ | 35/suspicious | IP_LITERAL, SENSITIVE_KEYWORD | - | SENSITIVE_KEYWORD |
+| s24_screenshot_sticker | ✅ | 0/safe | LOGO_OCCLUSION_DETECTED, STICKER_ELA_RECTANGLE, STICKER_OUTER_CONTOUR, STICKER_TONE_STEP | - | LOGO_OCCLUSION_DETECTED, STICKER_ELA_RECTANGLE, STICKER_OUTER_CONTOUR, STICKER_TONE_STEP |
 
 ## 覆盖边界说明
 

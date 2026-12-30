@@ -3,10 +3,19 @@
 #
 # thresholds: 等级切分（闭区间，与 docs/interfaces.md 第 4 节一致）
 # veto:       一票否决规则。命中任意一条 → level=high 且 score 直接拉满 100，
-#             不再看加权总和。选这三条的理由：
-#             BLACKLIST_HIT                情报源已判定恶意，无讨论空间；
-#             MULTI_CODE_DIFFERENT_DOMAIN  一图多码指向不同注册域 = 明确的码替换/诱导；
-#             MULTI_CODE_OVERLAP           位置框相交 = 明确的叠贴覆盖。
+#             不再看加权总和。选这两条的理由：
+#             BLACKLIST_HIT   情报源已判定恶意，无讨论空间；
+#             MULTI_CODE_OVERLAP  位置框相交 = 明确的叠贴覆盖，位置证据无可辩驳。
+#
+# 2026-12-30 队长调整：MULTI_CODE_DIFFERENT_DOMAIN（一图多码指向不同注册域）
+#   从一票否决移出，改为按 rule_overrides 收编为 30 分。
+#   原因：真实使用场景是"别人随手截一张图发过来让我扫"，一张海报/网页截图里
+#   同时有商家码和公众号码是排版常态，不是攻击信号。原 60 分 + 一票否决会把它
+#   直接判成 100 分高危，误报代价过大。降到 30 分后仍进 suspicious 区间，
+#   提示"图里有多个码，确认你扫的是哪一个"，但不再一票定性。
+#
+# rule_overrides: P7 对各模块规则权重的最终收编（覆盖模块自报权重）。
+#   放在这里而不是改各模块自己的配置文件，避免跨分支改动他人文件。
 # page_weights: E(P5) 按契约把落地页特征以 weight=0 标记上交，分值在这里统一收编。
 #               原则：能造成实际提交/下载伤害的 > 只影响判断的 > 弱信号。
 # cap:        非否决情况下加权总和封顶（100 即百分制）。
@@ -32,8 +41,11 @@ thresholds:
 
 veto:
   - BLACKLIST_HIT
-  - MULTI_CODE_DIFFERENT_DOMAIN
   - MULTI_CODE_OVERLAP
+
+rule_overrides:
+  # 一图多码指向不同注册域：从 60 降为 30（不再一票否决，见文件头说明）
+  MULTI_CODE_DIFFERENT_DOMAIN: 30
 
 trusted_domains:
   - wechat.com        # 微信个人名片 u.wechat.com

@@ -31,7 +31,7 @@ findings = forensic.detect(parsed, context)
 | `forensic_thresholds` | 临时覆盖阈值（测试/调参用） |
 | `forensic_evidence_dir` | 证据图输出目录，默认 `output/forensic`（已被 `.gitignore` 忽略） |
 | `forensic_evidence` | 设为 `False` 不生成证据图 |
-| `capture_source` | `"photo"` 强制按翻拍照片降权；`"screenshot"`/`"synthetic"` 强制按非照片处理 |
+| `capture_source` | 图像来源声明：`"photo"` 强制按翻拍照片降权；`"screenshot"` 强制按屏幕截图降权；`"file"`/`"synthetic"` 明确按原始文件处理（不降权）；不设时按 EXIF 相机标记推断 |
 | `payment_template` | D5e 参考模板：图片路径或 PIL Image |
 | `payment_rois` | D5e 区域：`{"amount": [x1,y1,x2,y2], "merchant": [...]}`，归一化到 0–1 |
 
@@ -43,21 +43,36 @@ findings = forensic.detect(parsed, context)
 | --- | --- | --- | --- | --- |
 | D5a | `D5a_multi_code` | `MULTI_CODE_DIFFERENT_DOMAIN` | 60 | 同图多个 URL 码指向不同注册域 → 直接高危线 |
 | D5a | `D5a_overlap` | `MULTI_CODE_OVERLAP` | 60 | 解码位置框相交/叠贴 → 直接高危线 |
-| D5b | `D5b_quad_geometry` | `QR_QUAD_IRREGULAR` | 10 | 四边形角度/边长异常 |
 | D5b | `D5b_outer_contour` | `STICKER_OUTER_CONTOUR` | 25 | 码外同距平行第二轮廓 |
 | D5b | `D5b_tone_step` | `STICKER_TONE_STEP` | 20 | 边距与外部背景亮度/通道/色温台阶 |
 | D5b | `D5b_ela` | `STICKER_ELA_RECTANGLE` | 20 | JPEG 重存误差沿码外矩形集中 |
 | D5c | `D5c_logo_ec` | `LOGO_OCCLUSION_DETECTED` | 0 | 中心遮挡面积与所需纠错级别（信息标记） |
 | D5c | `D5c_logo_ec` | `LOGO_EC_INCONSISTENT` | 45 | 遮挡占比超过声明级别近似容量却仍可解码 |
-| D5d | `D5d_structure` | `STRUCTURE_FINDER_INVALID` | 20 | 定位图案 7×7 / 1:1:3:1:1 不符 |
-| D5d | `D5d_structure` | `QUIET_ZONE_MISSING` | 10 | 3.5 模块采样带静区不足/被裁 |
 | D5d | `D5d_structure` | `QR_VERSION_CAPACITY_MISMATCH` | 30 | 版本/符号结构或版本/文本容量矛盾 |
 | D5e | `D5e_payment_template` | `PAYMENT_AMOUNT_REGION_CHANGED` | 20 | 金额区与参考模板像素差异（研究型） |
 | D5e | `D5e_payment_template` | `PAYMENT_MERCHANT_REGION_CHANGED` | 25 | 商户名区与参考模板像素差异（研究型） |
 
+### 已作废的规则（2026-12-30 队长决定）
+
+以下三条**画面比例类**规则已作废，相关代码、开关、权重与阈值全部移除：
+
+| 原开关 | 原 rule_id | 原权重 | 作废理由 |
+| --- | --- | --- | --- |
+| `D5b_quad_geometry` | `QR_QUAD_IRREGULAR` | 10 | 看的是四边形角度偏离与边长比例（画面比例） |
+| `D5d_structure` | `STRUCTURE_FINDER_INVALID` | 20 | 看的是定位图案 7×7 / 1:1:3:1:1（画面比例） |
+| `D5d_structure` | `QUIET_ZONE_MISSING` | 10 | 看的是静区模块数与浅色占比（画面比例） |
+
+理由：真实用法是"别人随手截一张图发过来让我扫"。截图/转发/裁边必然让画面比例走形，
+这类判断在主场景里只会稳定制造误报，却几乎不可能指向真实攻击。
+保留的是两类判断：**"有没有被做手脚"**（贴纸轮廓、亮度台阶、ELA、logo 遮挡），
+以及**与画面无关的逻辑矛盾**（声明版本号装不下当前文本）。
+
+`qrguard/tests/test_forensic.py` 的 `test_ratio_based_rules_are_retired` 锁住了这三条
+不再产出 finding，防止以后被重新加回来。
+
 权重由 P7 统一收编前暂时写在本模块配置；D5a 的 60 是按契约阈值 `high ≥ 60` 设定的
 一票到高危权重。D5b 多个线索叠加才容易达到高危：例如彩色底上的白色贴纸图（PNG）通常
-命中轮廓+台阶=45（suspicious），再叠加 ELA 20 或几何异常 10 才到 high。
+命中轮廓+台阶=45（suspicious），再叠加 ELA 20 才到 high。
 
 D5a 是图片级结论。按现有入口逐码调用 `detect` 时，只在主码（`codes[0]` 的文本等于
 `parsed["raw"]`）那次调用输出，避免两个码各记一次分；单码图无影响。
@@ -78,7 +93,6 @@ D5a 是图片级结论。按现有入口逐码调用 `detect` 时，只在主码
   这属于 B 解码层召回边界。只有两个码都可解码且位置框相交才命中 OVERLAP。
 
 ### D5b 贴纸覆盖（图像线索，不作定性）
-- 四边形规整度：纯几何。透视/翻拍会天然变形，所以翻拍照片一律只提示。
 - 第二轮廓：在各边中部沿外法线搜索“中位亮度跳变强且覆盖整条边”的同距离平行强边，
   至少 3 边同距才输出。**印刷在彩色底上的普通二维码（无贴纸）也会命中**，这是外观线索，
   不能单独说明恶意。
@@ -90,6 +104,12 @@ D5a 是图片级结论。按现有入口逐码调用 `detect` 时，只在主码
 - 照片边界：有相机 EXIF（Make/Model/Lens/GPS 等）或 `capture_source="photo"` 时，
   D5b/D5c/D5d/D5e 的像素规则权重全部置 0、理由加“翻拍照片仅提示，不下结论”。
   局限：EXIF 被社交软件剥离的翻拍照片可能被当成普通图处理，此时线索仍只是低权重线索。
+- 截图边界（2026-12-30 队长增补）：真实用法是"别人随手截一张图发过来让我扫"，
+  这类图的像素已被缩放与压缩，码元边缘不再可靠。`capture_source="screenshot"` 时，
+  同样把 D5b/D5c/D5d/D5e 的像素规则降为仅提示（理由前缀"屏幕截图仅提示，不下结论"）。
+  只认调用方声明的来源，**不自动猜测画质**——猜不准就不下结论，而不是给一个可能被
+  误读的分数；需要时用 CLI 的 `--capture-source screenshot` 显式声明。
+  D5a 是解码内容层面的结论，任何来源下都不降权。
 - 若要求零误报，可在配置关闭 `D5b_outer_contour` / `D5b_tone_step` / `D5b_ela`。
 
 ### D5c logo 遮挡与纠错级别
@@ -102,15 +122,13 @@ D5a 是图片级结论。按现有入口逐码调用 `detect` 时，只在主码
   “疑似二次合成/声明级别与实际不符”，不等于恶意。正常 H 级码配中等 logo 只输出 0 分信息标记。
 - 元数据探针失败或注入版本/级别异常时落 UNVERIFIABLE 或按注入值计算。
 
-### D5d 结构合法性
-- 以 zxing 读到的版本推出模块数 17+4×version，把码四边形透视整流后按模块中心二值化。
-- 定位图案：三个 7×7 期望图案共 147 模块匹配率，加 6 条中心扫描线游程必须恰为
-  `[1,1,3,1,1]`；尝试 4 旋转×镜像找最佳对齐，正常旋转 15°/90°/180°/270° 不误报。
-- 静区：向外 0.25–3.5 模块采样带，四边浅色占比均 ≥75% 才通过；越出图片按非浅色计。
+### D5d 版本/数据量矛盾
+- 以 zxing 读到的版本推出模块数 17+4×version。
 - 版本/数据量：若声明版本对应数据码字能装下的**保守下界**都超过可用位，才判矛盾
   （数字按 10bit/3字符、字母数字按 11bit/2字符、其余≥8bit/字符，忽略分段头开销）。
   这是为了不误杀 numeric/alphanumeric 模式；它只证伪“绝不可能”，不证明一定原样生成。
-- 破损/强遮挡照片下结构采样会受噪声影响，但翻拍照片全部降为 0 分提示。
+- 该结论与画面无关（纯逻辑推演），所以不受来源降权影响。
+- 原定位图案 7×7 与静区采样检查已作废，见上文「已作废的规则」。
 
 ### D5e 支付码篡改（研究型，最后做）
 - 仅当 `parsed["payment_app"]` 非空才运行；必须有调用方提供的参考模板与 ROI 归一化坐标。
@@ -127,8 +145,8 @@ D5a 是图片级结论。按现有入口逐码调用 `detect` 时，只在主码
 python -W ignore::ResourceWarning -m qrguard.tests.test_forensic
 ```
 
-21 项用例全部通过：干净样本零误报、D5a 不同域/同域/相交/只报一次、D5b 几何/轮廓/台阶/
-JPEG ELA/照片降权/开关、D5c logo 面积与级别不一致、D5d 静区/旋转/定位图案/版本容量/
+21 项用例全部通过：干净样本零误报、D5a 不同域/同域/相交/只报一次、D5b 轮廓/台阶/
+JPEG ELA/照片降权/开关、D5c logo 面积与级别不一致、D5d 静区已作废/旋转/版本容量/
 缺图缺位置 UNVERIFIABLE、D5e 无模板与 ROI 命中。测试生成的临时文件放在已忽略的
 `output/` 下并在 tearDown 清理，不提交进仓库。
 
