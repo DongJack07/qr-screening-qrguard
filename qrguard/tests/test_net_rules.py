@@ -921,6 +921,32 @@ class TestProxyFailover(_P4TestBase):
 class TestErrorExplanation(_P4TestBase):
     """底层 OSError 必须翻成能照做的中文提示，不能把 WinError 原文甩给用户。"""
 
+    def test_tls_timeout_points_at_proxy_tunnel_not_certificate(self):
+        """握手超时必须说"代理隧道不通"，不能让人去查证书。
+
+        回归场景：v2rayN 上游节点挂掉时，xray 照样秒回 CONNECT 200，
+        但隧道内零数据，报告里全是 `_ssl.c: The handshake operation timed out`。
+        """
+        real = ssl.SSLError("_ssl.c:1063: The handshake operation timed out")
+        hint = net._explain_tls_error(real)
+        self.assertIn("隧道", hint)
+        self.assertIn("节点", hint)
+        self.assertNotIn("证书", hint)
+
+        self.assertIn("隧道", net._explain_tls_error(socket.timeout("timed out")))
+        self.assertIn("隧道", net._explain_tls_error(TimeoutError("timed out")))
+
+    def test_tls_eof_and_version_errors_are_distinguished(self):
+        eof = ssl.SSLEOFError("EOF occurred in violation of protocol")
+        self.assertIn("掐断", net._explain_tls_error(eof))
+
+        wrong = ssl.SSLError("[SSL: WRONG_VERSION_NUMBER] wrong version number")
+        self.assertIn("协议版本", net._explain_tls_error(wrong))
+
+    def test_tls_unknown_error_still_reports_something(self):
+        self.assertTrue(net._explain_tls_error(None))
+        self.assertIn("ValueError", net._explain_tls_error(ValueError("bad")))
+
     def test_windows_and_posix_codes_are_translated(self):
         win = OSError("[WinError 10061] 由于目标计算机积极拒绝，无法连接。")
         win.winerror = 10061

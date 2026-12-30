@@ -6,6 +6,7 @@
 import argparse
 import os
 import socket
+import ssl
 import sys
 from pathlib import Path
 
@@ -72,11 +73,17 @@ def _env_proxy_candidates() -> list[str]:
 
 
 def _probe_http_proxy(host: str, port: int, connect_timeout: float = 0.4,
-                      io_timeout: float = 1.2) -> tuple[bool, str]:
-    """实测端口是不是可用的 HTTP CONNECT 代理（TCP 通不代表是 HTTP 代理，可能是 SOCKS）。
+                      io_timeout: float = 1.2, verify_tunnel: bool = True) -> tuple[bool, str]:
+    """实测端口是不是**真能用**的 HTTP CONNECT 代理。
 
     连接阶段用很短的超时：没监听的端口会被 TUN 模式 / 防火墙静默丢弃，
     等满 1s+ 再逐个试会把探测拖到十几秒。
+
+    2026-12-30 队长授权：`CONNECT 200` 不等于隧道通。v2rayN / xray 这类客户端
+    对上游节点不可达的目标域名照样秒回 200，但隧道里一个字节都回不来——
+    表现是所有联网项一起 TLS 握手超时，用户却看不出来是代理的问题。
+    所以 CONNECT 成功后必须真做一次 TLS 握手；握手**超时**判不可用，
+    证书类错误说明隧道是通的（net 层自己会记录证书风险），仍判可用。
     """
     sock = socket.socket()
     sock.settimeout(connect_timeout)
@@ -102,13 +109,35 @@ def _probe_http_proxy(host: str, port: int, connect_timeout: float = 0.4,
             return False, "端口有监听但不回应 CONNECT（多半是 SOCKS 代理，不是 HTTP 代理）"
         status = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
         parts = status.split()
-        if len(parts) >= 2 and parts[1] == "200":
+        if len(parts) < 2 or parts[1] != "200":
+            return False, f"CONNECT 被拒绝: {status}"
+        if not verify_tunnel:
             return True, status
-        return False, f"CONNECT 被拒绝: {status}"
+        # 隧道建好了，真握手一次确认数据能回来
+        try:
+            sock.settimeout(io_timeout)
+            ctx = ssl.create_default_context()
+            tls = ctx.wrap_socket(sock, server_hostname=_PROBE_HOST)
+            tls.close()
+            return True, status
+        except ssl.SSLCertVerificationError:
+            # 有响应 = 隧道是通的；证书问题 net 层会自己记录，不该在这里把代理判死
+            return True, status
+        except (socket.timeout, TimeoutError) as exc:
+            return False, (
+                "CONNECT 应答正常但隧道内无数据 —— 代理上游节点不可达，"
+                "换个节点或更新订阅（零直连回落，未直连目标）"
+            )
+        except (ssl.SSLError, OSError) as exc:
+            # 有交互但握手没成：隧道是通的，保守判可用，不误杀
+            return True, f"{status}（握手异常但隧道有响应: {exc.__class__.__name__}）"
     except OSError as exc:
         return False, net._explain_oserror(exc)
     finally:
-        sock.close()
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 
 def _discover_proxies(verbose: bool = True) -> list[str]:
@@ -169,6 +198,10 @@ def main() -> int:
                     help="单步（单跳/单请求）超时秒数，默认 3；境内直连境外大站时建议调大到 6-10")
     ap.add_argument("--no-openphish", action="store_true",
                     help="关闭 OpenPhish 在线黑名单比对（该源不可达时用，避免留下无解的未完成项）")
+    ap.add_argument("--capture-source", choices=["auto", "file", "screenshot", "photo"],
+                    default="auto",
+                    help="图像来源：auto（自动判断，默认）/ file（原始文件）/ screenshot（屏幕截图）"
+                         "/ photo（手机翻拍）。截图与翻拍的像素级取证只作提示，不下结论")
     args = ap.parse_args()
 
     proxy_urls: list[str] = []
@@ -177,8 +210,9 @@ def main() -> int:
         if not proxy_urls:
             print("[proxy] 未找到可用 HTTP 代理，按严格模式运行（本机零出站）——"
                   "报告里的联网项会全部标为「未完成核验」，不是安全结论")
-            print("[proxy] 排查：确认 v2rayN / Clash 已启动；系统代理端口见 "
-                  "设置 → 网络和 Internet → 代理")
+            print("[proxy] 排查：① 确认 v2rayN / Clash 已启动；② 系统代理端口见 "
+                  "设置 → 网络和 Internet → 代理；③ 若上面提示「隧道内无数据」，"
+                  "说明客户端活着但上游节点不可达，换节点或更新订阅")
     elif args.proxy:
         proxy_urls = [args.proxy]
         # 显式指定的代理先实测一次：端口填错 / 客户端没启动时立刻说清，
@@ -218,6 +252,8 @@ def main() -> int:
                 context["net_step_timeout"] = args.net_step_timeout
             if args.no_openphish:
                 context["net_openphish"] = False
+            if args.capture_source != "auto":
+                context["capture_source"] = args.capture_source
             for mod in (static, net, page, forensic):
                 findings.extend(mod.detect(parsed, context))
         result = score.score(findings, {"parsed": parsed_list})

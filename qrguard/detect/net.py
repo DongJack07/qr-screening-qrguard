@@ -256,6 +256,31 @@ def _explain_oserror(exc: BaseException | None) -> str:
     return f"{exc.__class__.__name__}: {exc}"
 
 
+def _explain_tls_error(exc: BaseException | None) -> str:
+    """把 TLS 握手异常翻成能照做的结论。
+
+    2026-12-30 队长授权：握手超时十有八九不是证书问题，而是**代理隧道断了**——
+    v2rayN / xray 这类客户端对上游节点不可达的目标域名照样秒回 `CONNECT 200`，
+    但隧道里一个字节都回不来，最终表现就是 `_ssl.c: The handshake operation timed out`。
+    旧文案只写「TLS 握手失败（非证书校验类）」，队长会误以为是证书问题去查证书。
+    """
+    if exc is None:
+        return "未知错误（未捕获到底层异常）"
+    text = str(exc)
+    timed_out = isinstance(exc, (socket.timeout, TimeoutError)) or "timed out" in text.lower()
+    if timed_out:
+        return (
+            "握手超时 —— 代理隧道大概率不通：客户端对上游节点不可达的目标域名照样秒回 "
+            "CONNECT 200，但隧道内无任何数据。换个节点或更新订阅后重试"
+            "（走代理时也可能只是该目标站点响应慢，可调大 --net-step-timeout）"
+        )
+    if isinstance(exc, ssl.SSLEOFError) or "EOF occurred" in text:
+        return "握手被对端中途掐断 —— 隧道建起来但数据没回来，多为代理上游节点不稳"
+    if isinstance(exc, ssl.SSLError) and "WRONG_VERSION" in text.upper():
+        return "协议版本不匹配 —— 该端口可能不是 TLS 服务，或被中间设备改写了流量"
+    return f"{exc.__class__.__name__}: {exc}"
+
+
 def _read_until(sock: socket.socket, marker: bytes, limit: int, budget: _Budget) -> bytes:
     buf = bytearray()
     while marker not in buf:
@@ -576,13 +601,14 @@ def _establish_stream(channel: _Channel, scheme: str, host: str, port: int, budg
             "ok": False, "code": code, "message": message, "host": host, "cert": None,
         })
     except (ssl.SSLError, OSError, socket.timeout, TimeoutError) as exc:
-        # 非证书类 TLS 故障（协议不兼容、握手中断）：属于查不了，绝不降级成明文 http
+        # 非证书类 TLS 故障（协议不兼容、握手中断、隧道断）：属于查不了，绝不降级成明文 http
         raw_sock.close()
+        hint = _explain_tls_error(exc)
         tls_records.setdefault(key, {
             "ok": None, "code": None, "host": host, "cert": None,
-            "message": f"TLS 握手失败（非证书校验类）: {exc}",
+            "message": f"TLS 握手失败（非证书校验类）: {hint}",
         })
-        raise _FetchError(f"TLS 握手失败: {exc}") from exc
+        raise _FetchError(f"TLS 握手失败: {hint}") from exc
 
     # 证书错误之后：重新经同一通道建立隧道，用不校验 context 继续只读取证（证书风险已记录）
     sock2 = channel.open_tcp(host, port, budget)
@@ -590,7 +616,7 @@ def _establish_stream(channel: _Channel, scheme: str, host: str, port: int, budg
         return _wrap_tls_unverified(sock2, host, budget)
     except (ssl.SSLError, OSError, socket.timeout, TimeoutError) as exc:
         sock2.close()
-        raise _FetchError(f"不校验证书的只读 TLS 建流失败: {exc}") from exc
+        raise _FetchError(f"不校验证书的只读 TLS 建流失败: {_explain_tls_error(exc)}") from exc
 
 
 def _send_head_request(sock: socket.socket, target: str, host_hdr: str, method: str,
@@ -906,7 +932,11 @@ def _whois_query(channel: _Channel, server: str, query: str, budget: _Budget) ->
                 data = sock.recv(16384)
             except socket.timeout:
                 if not chunks:
-                    raise _ChannelError(f"whois 服务器 {server} 读取超时（未收到任何响应）")
+                    raise _ChannelError(
+                        f"whois 服务器 {server} 读取超时（未收到任何响应）"
+                        "—— 若走代理，多为代理隧道不通（上游节点不可达），"
+                        "先确认其他联网项是否同样超时"
+                    )
                 break
             if not data:
                 break
