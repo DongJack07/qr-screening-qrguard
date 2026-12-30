@@ -18,6 +18,9 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     ap.add_argument("--html", action="store_true", help="输出静态 HTML（建议配合 --out 写文件）")
     ap.add_argument("--out", metavar="PATH", help="报告写入文件而不是打印到屏幕")
+    ap.add_argument("--proxy", metavar="URL",
+                    help="联网取证用的代理地址（如 http://127.0.0.1:7890），"
+                         "优先于 QRGUARD_PROXY 环境变量；不设则走严格模式（本机零出站）")
     args = ap.parse_args()
 
     stages = [
@@ -37,6 +40,8 @@ def main() -> int:
             parsed = parse.parse_payload(text)
             parsed_list.append(parsed)
             context = {"image_path": args.image, "codes": decoded["codes"]}
+            if args.proxy:
+                context["proxy_url"] = args.proxy
             for mod in (static, net, page, forensic):
                 findings.extend(mod.detect(parsed, context))
         result = score.score(findings, {"parsed": parsed_list})

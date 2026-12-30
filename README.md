@@ -64,6 +64,39 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 全链路：decode → parse → static + net + page + forensic → score → report。
 net 模块默认严格模式（本机零出站），联网取证需在隔离环境或配置 QRGUARD_PROXY 代理。
 
+**启用联网取证（姿势一：走代理）**
+
+代理地址按你本机代理客户端的实际端口填（Clash 类默认 7890，v2rayN 类默认 10808）。
+最省事的写法是命令行参数，不用管 shell 语法：
+
+```powershell
+python -m qrguard scan <图> --proxy http://127.0.0.1:7890
+```
+
+也可以用环境变量（`--proxy` 优先）：
+
+```powershell
+# PowerShell（注意是 $env: 写法，不是 cmd 的 set）
+$env:QRGUARD_PROXY="http://127.0.0.1:7890"
+python -m qrguard scan <图>
+```
+
+```cmd
+:: cmd
+set QRGUARD_PROXY=http://127.0.0.1:7890
+python -m qrguard scan <图>
+```
+
+自检：设完先跑一次，报告里不应再出现"未配置代理且未声明隔离环境"；
+若出现"代理不可达"，说明环境变量没设上（PowerShell 里用了 `set`）、端口填错、或代理客户端没启动。
+代理不可达时程序**零直连回落**（不会偷偷直连目标），这是安全设计。
+
+**姿势二：容器隔离环境**（P4 提供的加固镜像，非 root + 只读根 + 限额，需先装 Docker）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\p4-net\run_docker.ps1
+```
+
 报告格式与退出码：
 
     python -m qrguard scan <图>              # 终端报告，退出码 0
