@@ -96,6 +96,9 @@
     用于可信名单与"该维度不适用"判定；**不传时行为与原契约一致**（查不了 → unknown）。
   - 输出新增 `trusted`（是否命中可信名单）、reasons 条目的 `exempt`（是否被可信豁免）、
     unverifiable 条目的 `applicable`（false = 该维度对本次内容不适用，而非"查不了"）。
+  - 输出新增 `verified`（bool）：所有"适用"的检查是否都完成了。
+    `level=safe` + `verified=false` 的含义是"按已完成的检查没发现风险"，
+    **不等于**"已全面核实安全"；报告会在标题标注"未完整核实"并给出复查建议。
   - 可信名单命中时：弱信号（< `trusted_min_weight`）不计分但保留可追溯；强信号与否决项照常生效。
 - **unknown 语义**：score=0 且存在 UNVERIFIABLE 时 level=unknown（查不了 ≠ 安全）；
   score=0 且无 UNVERIFIABLE 才是 safe。

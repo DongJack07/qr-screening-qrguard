@@ -267,6 +267,10 @@ def score(findings: list, context: dict | None = None) -> dict:
         "level": level,
         "veto": veto_hits[0] if veto_hits else None,
         "trusted": trusted,
+        # verified：所有"适用"的检查都做完了吗？False 表示还有维度没查成
+        # （离线时 net/page 查不了）。level=safe + verified=False 的含义是
+        # "按已完成的检查没发现风险"，不等于"已全面核实安全"。
+        "verified": not any(u.get("applicable", True) for u in unverifiable),
         "reasons": reasons,
         "unverifiable": unverifiable,
     }

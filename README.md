@@ -106,6 +106,15 @@ powershell -ExecutionPolicy Bypass -File deploy\p4-net\run_docker.ps1
 退出码：0 safe / 2 suspicious / 3 high / 1 unknown（可作脚本判据）。
 报告里的链接一律打码（hxxp://）呈现，无可点击链接。
 
+**safe 有两种，报告里会分开写**：
+
+| 报告措辞 | 含义 |
+|---|---|
+| 安全 —— 全部适用的检查已完成 | 所有该做的检查都做了，没发现风险 |
+| 安全（未完整核实）—— 已完成的检查未发现风险特征，但还有 N 项检查未完成 | 静态层/图像层干净，但联网取证没做（离线或无代理），建议联网复查 |
+
+`--json` 输出里有 `verified` 字段可直接判别（true = 全部适用检查已完成）。
+
 ## 评分与配置（P7/P9，A 维护）
 
 * `qrguard/score_config.yaml`：等级阈值、一票否决清单、落地页特征权重（改权重只动这里）。

@@ -97,11 +97,13 @@ def _normalize(result) -> dict:
 
     reasons = [_entry(x) for x in (r.get("reasons") or []) if isinstance(x, dict)]
     unverifiable = [_entry(x) for x in (r.get("unverifiable") or []) if isinstance(x, dict)]
+    blocked = [u for u in unverifiable if u.get("applicable", True)]
     return {
         "score": _to_int(r.get("score")),
         "level": level,
         "veto": str(r["veto"]) if r.get("veto") else None,
         "trusted": bool(r.get("trusted")),
+        "verified": bool(r.get("verified", not blocked)),
         "reasons": reasons,
         "unverifiable": unverifiable,
     }
@@ -112,12 +114,15 @@ def _normalize(result) -> dict:
 def _render_text(data: dict) -> str:
     bar = "=" * 60
     sub = "-" * 60
+    blocked = [u for u in data["unverifiable"] if u.get("applicable", True)]
+    pending = len(blocked)
     lines = [
         bar,
         " qrguard 二维码安检报告",
         sub,
         f" 评分: {data['score']}    等级: {_LEVEL_LABEL[data['level']]}({data['level']})"
-        + (f"    一票否决: {data['veto']}" if data["veto"] else ""),
+        + (f"    一票否决: {data['veto']}" if data["veto"] else "")
+        + ("    [未完整核实]" if pending and not data.get("verified") else ""),
     ]
     if data.get("trusted"):
         lines.append(" 可信来源: 是（官方域名/应用 URI，弱信号与未完成检查已豁免）")
@@ -148,11 +153,17 @@ def _render_text(data: dict) -> str:
         for u in skipped:
             lines.append(f"  - [{u['module']}] {u['reason'] or '不适用'}"
                          + (f" | {u['evidence']}" if u["evidence"] else ""))
-    lines += [
-        "",
-        f"结论: {_LEVEL_LABEL[data['level']]} —— {_LEVEL_ADVICE[data['level']]}",
-        bar,
-    ]
+
+    # 结论措辞：区分"已全面核实"与"按已完成的检查没发现风险"
+    if data["level"] == "safe":
+        if pending:
+            conclusion = ("结论: 安全（未完整核实）—— 已完成的检查未发现风险特征，"
+                          f"但还有 {pending} 项检查未完成（见上），建议联网复查后再决定。")
+        else:
+            conclusion = "结论: 安全 —— 全部适用的检查已完成，未发现风险特征，可以访问。"
+    else:
+        conclusion = f"结论: {_LEVEL_LABEL[data['level']]} —— {_LEVEL_ADVICE[data['level']]}"
+    lines += ["", conclusion, bar]
     return "\n".join(lines)
 
 
@@ -198,6 +209,16 @@ def _render_html(data: dict) -> str:
         "<p class='trusted'>可信来源：官方域名 / 应用 URI（弱信号与未完成检查已豁免）</p>"
         if data.get("trusted") else ""
     )
+    pending = len([u for u in data["unverifiable"] if u.get("applicable", True)])
+    unverified_html = (
+        f"<p class='pending'>未完整核实：还有 {pending} 项检查未完成，"
+        "本结论仅代表已完成的检查未发现风险。</p>" if pending and not data.get("verified") else ""
+    )
+    if level == "safe":
+        advice = ("全部适用的检查已完成，未发现风险特征，可以访问。" if not pending else
+                  f"已完成的检查未发现风险特征，但还有 {pending} 项检查未完成，建议联网复查后再决定。")
+    else:
+        advice = _LEVEL_ADVICE[level]
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -225,6 +246,7 @@ td.ev, .ev {{ word-break: break-all; color: #555; }}
 code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 .veto {{ color: #c62828; font-weight: 700; }}
 .trusted {{ color: #2e7d32; font-weight: 700; }}
+.pending {{ color: #ef6c00; font-weight: 700; }}
 .advice {{ padding: 12px 16px; background: #fff8e1; border-left: 4px solid #f9a825;
   border-radius: 4px; }}
 .note {{ color: #888; font-size: 12px; }}
@@ -238,6 +260,7 @@ code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 </div>
 {veto_html}
 {trusted_html}
+{unverified_html}
 <h2>命中理由（共 {len(data['reasons'])} 条）</h2>
 <table>
 <tr><th>权重</th><th>规则</th><th>模块</th><th>理由</th><th>证据</th><th>豁免</th></tr>
@@ -248,7 +271,7 @@ code {{ background: #f0f0f0; padding: 1px 5px; border-radius: 4px; }}
 <tr><th>模块</th><th>说明</th><th>证据</th></tr>
 {''.join(unv_rows) if unv_rows else "<tr><td colspan='3'>无</td></tr>"}
 </table>
-<p class="advice">结论：{_e(_LEVEL_ADVICE[level])}</p>
+<p class="advice">结论：{_e(advice)}</p>
 <p class="note">链接已打码（hxxp://）呈现，本报告不含可点击链接。
 生成：qrguard P9 report。</p>
 </body>

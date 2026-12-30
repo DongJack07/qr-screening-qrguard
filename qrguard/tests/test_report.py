@@ -99,6 +99,47 @@ class TestHtml(unittest.TestCase):
         self.assertIn("&lt;script&gt;", out)
 
 
+class TestVerifiedWording(unittest.TestCase):
+    """safe 与"已全面核实"必须分开表述（2026-12-30 增补）。"""
+
+    def _result(self, unverifiable):
+        return {
+            "score": 0, "level": "safe", "veto": None, "trusted": True,
+            "verified": not unverifiable,
+            "reasons": [], "unverifiable": unverifiable,
+        }
+
+    def test_partial_checks_marked_unverified(self):
+        out = render(self._result([
+            {"module": "net", "rule_id": "UNVERIFIABLE", "weight": 0,
+             "reason": "严格模式零出站", "evidence": "channel", "applicable": True},
+        ]), "text")
+        self.assertIn("未完整核实", out)
+        self.assertIn("安全（未完整核实）", out)
+        self.assertIn("建议联网复查", out)
+
+    def test_full_checks_no_warning(self):
+        out = render(self._result([]), "text")
+        self.assertNotIn("未完整核实", out)
+        self.assertIn("全部适用的检查已完成", out)
+
+    def test_html_carries_pending_notice(self):
+        out = render(self._result([
+            {"module": "net", "rule_id": "UNVERIFIABLE", "weight": 0,
+             "reason": "严格模式零出站", "evidence": "channel", "applicable": True},
+        ]), "html")
+        self.assertIn("未完整核实", out)
+
+    def test_not_applicable_items_are_not_pending(self):
+        """标为不适用的项不算"未核实"。"""
+        out = render(self._result([
+            {"module": "net", "rule_id": "UNVERIFIABLE", "weight": 0,
+             "reason": "非 http/https", "evidence": "network", "applicable": False},
+        ]), "text")
+        self.assertNotIn("未完整核实", out)
+        self.assertIn("不适用", out)
+
+
 class TestRobustness(unittest.TestCase):
     def test_bad_result_no_crash(self):
         for fmt in ("text", "json", "html"):

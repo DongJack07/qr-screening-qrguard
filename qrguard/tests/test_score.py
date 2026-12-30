@@ -203,6 +203,17 @@ class TestTrustedAndApplicability(unittest.TestCase):
         self.assertEqual(r["level"], "unknown")
         self.assertFalse(r["trusted"])
 
+    def test_verified_flag_distinguishes_full_check_from_partial(self):
+        """verified=False 表示还有适用维度没查完——level=safe 不等于已全面核实。"""
+        r = score([self.UNVER], {"parsed": [self.WECHAT]})
+        self.assertEqual(r["level"], "safe")
+        self.assertFalse(r["verified"])   # 可信豁免了 unknown，但检查确实没做完
+
+    def test_verified_true_when_all_checks_done(self):
+        r = score([], {"parsed": [self.WECHAT]})
+        self.assertEqual(r["level"], "safe")
+        self.assertTrue(r["verified"])
+
 
 class TestRobustness(unittest.TestCase):
     def test_dedup_same_key(self):
