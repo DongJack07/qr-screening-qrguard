@@ -1,0 +1,94 @@
+# P6 二维码本体取证配置 —— 主人：F
+# 本文件只服务 forensic.py；不修改 C 的 rules/rules.yaml。
+#
+# features: 每个取证项可单独开关（false 即跳过，不产生该规则 finding）
+# weights:  finding 权重；P7 评分统一收编前由本模块读取
+# thresholds: 图像取证阈值（像素/面积/比例）；只影响线索灵敏度，不是恶意判定
+#
+# 注意：D5b/D5c/D5d 的像素级规则在翻拍照片上只输出 weight=0 的提示，不下结论；
+# D5a（一图多码/位置相交/指向不同域）来自解码内容，不受翻拍降权影响。
+
+version: 1
+
+features:
+  D5a_multi_code: true          # 一图多码且指向不同注册域
+  D5a_overlap: true             # 多个码的位置框相交/叠贴
+  D5b_quad_geometry: true       # 码区域四边形是否规整
+  D5b_outer_contour: true       # 码外是否出现第二条矩形轮廓
+  D5b_tone_step: true           # 贴纸边距与外部背景的亮度/色温台阶
+  D5b_ela: true                 # JPEG 重存误差是否沿码外矩形集中
+  D5c_logo_ec: true             # 中心 logo 遮挡面积与纠错级别一致性
+  D5d_structure: true           # 定位图案、静区、版本号与数据量
+  D5e_payment_template: true    # 支付码模板比对（需外部提供参考模板，研究型）
+
+weights:
+  MULTI_CODE_DIFFERENT_DOMAIN: 60
+  MULTI_CODE_OVERLAP: 60
+  QR_QUAD_IRREGULAR: 10
+  STICKER_OUTER_CONTOUR: 25
+  STICKER_TONE_STEP: 20
+  STICKER_ELA_RECTANGLE: 20
+  LOGO_OCCLUSION_DETECTED: 0
+  LOGO_EC_INCONSISTENT: 45
+  STRUCTURE_FINDER_INVALID: 20
+  QUIET_ZONE_MISSING: 10
+  QR_VERSION_CAPACITY_MISMATCH: 30
+  PAYMENT_AMOUNT_REGION_CHANGED: 20
+  PAYMENT_MERCHANT_REGION_CHANGED: 25
+
+thresholds:
+  # D5a
+  overlap_min_ratio: 0.02            # 交集面积 / 较小码面积
+
+  # D5b 几何
+  quad_max_angle_deviation_deg: 12.0
+  quad_max_side_ratio: 1.25          # 最长边 / 最短边
+
+  # 工作图尺寸上限（纯 Python 像素访问，避免超大图拖死）
+  work_max_dimension: 1400
+  ela_max_dimension: 1200
+
+  # D5b 外轮廓
+  contour_min_median_gradient: 18.0  # 沿整条边中位亮度跳变（0-255）
+  contour_min_coverage: 0.70         # 边上强跳变采样点占比
+  contour_min_sides: 3               # 至少几边出现同距离平行强边
+  contour_start_modules: 0.75        # 从码符号边界向外多少模块开始找
+  contour_end_modules: 24.0
+  contour_max_fraction: 0.42         # 搜索距离最多占码边长比例
+
+  # D5b 亮度/色温台阶
+  tone_min_delta_luma: 22.0
+  tone_min_delta_rgb: 24.0
+  tone_min_delta_warmth: 18.0        # |Δ(R-B)|，粗略色温
+  tone_min_sides: 2
+
+  # D5b ELA（仅 JPEG 原图有压缩历史）
+  ela_start_modules: 1.25
+  ela_min_peak_error: 4.0            # 边上平均重压缩误差峰值
+  ela_min_peak_ratio: 1.8            # 峰值 / 该边误差基线
+  ela_min_sides: 3
+
+  # D5c logo 遮挡与纠错级别
+  logo_rect_size: 256
+  logo_central_fraction: 0.62        # 只看码符号中心 62% 区域
+  logo_erode_px: 1                   # 形态学开运算半径，去掉模块抗锯齿细边
+  logo_color_tolerance: 80.0         # 到黑/白码元聚类中心的 RGB 欧氏距离
+  logo_min_component_ratio: 0.002    # 单个色块至少占符号面积 0.2%
+  logo_min_compactness: 0.30         # 色块面积 / 外接矩形面积
+  ec_capacity: {L: 0.07, M: 0.15, Q: 0.25, H: 0.30}  # 近似纠错容量
+  ec_tolerance: 0.02                 # 遮挡占比测量的安全余量
+
+  # D5d 结构合法性
+  finder_min_match: 0.85             # 3 个定位图案 147 个模块的匹配率
+  finder_min_lines: 5                # 6 条中心扫描线中至少几条呈 1:1:3:1:1
+  quiet_sample_modules: 3.5          # 静区规范 4 模块，留 0.5 模块采样余量
+  quiet_min_light_fraction: 0.75
+
+  # D5e 支付码模板 ROI 像素差异（研究型，仅在有参考模板时运行）
+  payment_roi_min_mean_diff: 14.0    # ROI 灰度平均绝对差（0-255）
+  payment_roi_min_changed_fraction: 0.05
+  payment_roi_pixel_delta: 30
+
+evidence:
+  enabled: true
+  output_dir: output/forensic
