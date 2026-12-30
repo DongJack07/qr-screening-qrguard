@@ -1,0 +1,393 @@
+{
+  "summary": {
+    "total": 20,
+    "evaluated": 18,
+    "passed": 18,
+    "failed": 0,
+    "skipped_net": 2,
+    "overall_sample_pass_rate": 1.0
+  },
+  "recall": [
+    {
+      "rule_id": "AT_TRAP",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "CHEAP_TLD",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "EXCESSIVE_ENCODING",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "IP_BRAND_PREFIX",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "IP_LITERAL",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "LOGO_EC_INCONSISTENT",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "MULTI_CODE_DIFFERENT_DOMAIN",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "MULTI_CODE_OVERLAP",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "MULTI_ENCODING",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "MULTI_SUBDOMAIN",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "NONSTANDARD_PORT",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "OVERLONG_URL",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "PUNYCODE_IDN",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "QUIET_ZONE_MISSING",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "SENSITIVE_KEYWORD",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    },
+    {
+      "rule_id": "SHORT_LINK",
+      "expected_in": 1,
+      "hit": 1,
+      "recall": 1.0
+    }
+  ],
+  "samples": [
+    {
+      "id": "s01_benign_example",
+      "title": "良性：example.com 普通链接",
+      "status": "pass",
+      "score": 0,
+      "level": "safe",
+      "hit": [],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s02_benign_wifi",
+      "title": "良性：WiFi 连接码",
+      "status": "pass",
+      "score": 0,
+      "level": "safe",
+      "hit": [],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s03_ip_literal",
+      "title": "IP 直连",
+      "status": "pass",
+      "score": 40,
+      "level": "suspicious",
+      "hit": [
+        "IP_LITERAL",
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s04_ip_brand_prefix",
+      "title": "品牌前缀拼在 IP 前伪装域名",
+      "status": "pass",
+      "score": 55,
+      "level": "suspicious",
+      "hit": [
+        "IP_BRAND_PREFIX",
+        "MULTI_SUBDOMAIN",
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "MULTI_SUBDOMAIN",
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s05_punycode_idn",
+      "title": "punycode 同形字域名",
+      "status": "pass",
+      "score": 25,
+      "level": "suspicious",
+      "hit": [
+        "PUNYCODE_IDN"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s06_multi_subdomain",
+      "title": "多级子域名堆叠",
+      "status": "pass",
+      "score": 15,
+      "level": "safe",
+      "hit": [
+        "MULTI_SUBDOMAIN"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s07_short_link",
+      "title": "短链服务",
+      "status": "pass",
+      "score": 30,
+      "level": "suspicious",
+      "hit": [
+        "SHORT_LINK"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s08_cheap_tld",
+      "title": "廉价高风险顶级域",
+      "status": "pass",
+      "score": 20,
+      "level": "safe",
+      "hit": [
+        "CHEAP_TLD"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s09_sensitive_keyword",
+      "title": "URL 含仿冒诱导词（中文）",
+      "status": "pass",
+      "score": 15,
+      "level": "safe",
+      "hit": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s10_at_trap",
+      "title": "@ 陷阱：品牌在前真身在 @ 后",
+      "status": "pass",
+      "score": 45,
+      "level": "suspicious",
+      "hit": [
+        "AT_TRAP",
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s11_nonstandard_port",
+      "title": "非标端口",
+      "status": "pass",
+      "score": 20,
+      "level": "safe",
+      "hit": [
+        "NONSTANDARD_PORT"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s12_overlong_url",
+      "title": "超长 URL 堆叠",
+      "status": "pass",
+      "score": 15,
+      "level": "safe",
+      "hit": [
+        "OVERLONG_URL"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s13_excessive_encoding",
+      "title": "百分号编码占比过高",
+      "status": "pass",
+      "score": 20,
+      "level": "safe",
+      "hit": [
+        "EXCESSIVE_ENCODING"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s14_multi_encoding",
+      "title": "多重编码（%25 序列）",
+      "status": "pass",
+      "score": 40,
+      "level": "suspicious",
+      "hit": [
+        "EXCESSIVE_ENCODING",
+        "MULTI_ENCODING"
+      ],
+      "missing": [],
+      "extras": [
+        "EXCESSIVE_ENCODING"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s15_multi_code_diff_domain",
+      "title": "一图两码指向不同注册域",
+      "status": "pass",
+      "score": 100,
+      "level": "high",
+      "hit": [
+        "MULTI_CODE_DIFFERENT_DOMAIN",
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s16_multi_code_overlap",
+      "title": "两码叠贴位置框相交",
+      "status": "pass",
+      "score": 100,
+      "level": "high",
+      "hit": [
+        "MULTI_CODE_OVERLAP",
+        "QUIET_ZONE_MISSING"
+      ],
+      "missing": [],
+      "extras": [
+        "QUIET_ZONE_MISSING"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s17_quiet_zone_missing",
+      "title": "静区被裁掉",
+      "status": "pass",
+      "score": 10,
+      "level": "safe",
+      "hit": [
+        "QUIET_ZONE_MISSING"
+      ],
+      "missing": [],
+      "extras": [],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s18_logo_ec_inconsistent",
+      "title": "大 logo 但声明低纠错级别（二次合成线索）",
+      "status": "pass",
+      "score": 60,
+      "level": "high",
+      "hit": [
+        "LOGO_EC_INCONSISTENT",
+        "LOGO_OCCLUSION_DETECTED",
+        "SENSITIVE_KEYWORD"
+      ],
+      "missing": [],
+      "extras": [
+        "LOGO_OCCLUSION_DETECTED",
+        "SENSITIVE_KEYWORD"
+      ],
+      "level_note": "",
+      "unverifiable_count": 0
+    },
+    {
+      "id": "s19_redirect_chain",
+      "status": "skipped",
+      "reason": "requires_net"
+    },
+    {
+      "id": "s20_phishing_page",
+      "status": "skipped",
+      "reason": "requires_net"
+    }
+  ]
+}

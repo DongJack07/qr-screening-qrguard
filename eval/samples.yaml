@@ -1,0 +1,166 @@
+# P8 样本注册表 —— 主人：A（队长）
+#
+# 用途：全链路召回率回归。每条样本 = 一个二维码图像构造说明 + 期望命中的 rule_id。
+# runner（eval/run_eval.py）按 image.kind 现场生成图片，跑
+# decode → parse → static → forensic（默认离线，net/page 见 requires_net），
+# 逐条核对 expect_rules 是否全部命中，最后按规则统计召回率。
+#
+# 字段：
+#   id            样本唯一编号
+#   title         人读标题
+#   image.kind    qr（标准单码）| qr_border0（无静区）| qr_logo（中央 logo）
+#                 | multi_qr（多码并列）| multi_qr_overlap（多码叠贴）
+#   image.payload / payloads  二维码内容
+#   image.logo_ratio / ec_inject  qr_logo 专用：logo 边长占符号比例 / 模拟声明纠错级别
+#   expect_rules  必须命中的 rule_id 列表（全部命中才算样本通过）
+#   expect_level  期望评分等级（可选；离线链不含 net/page，只对有把握的样本设）
+#   requires_net  true 的样本默认跳过（net/page 特征由 D/E 的 mock 套件背书），
+#                 runner 加 --include-net 才纳入
+#   tags          归类
+
+version: 1
+
+samples:
+  # ========== 良性对照 ==========
+  - id: s01_benign_example
+    title: 良性：example.com 普通链接
+    image: {kind: qr, payload: "https://www.example.com/"}
+    expect_rules: []
+    expect_level: safe
+    tags: [benign]
+
+  - id: s02_benign_wifi
+    title: 良性：WiFi 连接码
+    image: {kind: qr, payload: "WIFI:T:WPA;S:HomeNet;P:correct-horse-battery;;"}
+    expect_rules: []
+    expect_level: safe
+    tags: [benign, non-url]
+
+  # ========== 静态规则：主机身份类 ==========
+  - id: s03_ip_literal
+    title: IP 直连
+    image: {kind: qr, payload: "http://45.32.1.7/login"}
+    expect_rules: [IP_LITERAL]
+    expect_level: suspicious
+    tags: [static, host]
+
+  - id: s04_ip_brand_prefix
+    title: 品牌前缀拼在 IP 前伪装域名
+    image: {kind: qr, payload: "http://www.icbc.com.45.32.1.7/verify"}
+    expect_rules: [IP_BRAND_PREFIX]
+    tags: [static, host, spoof]
+
+  - id: s05_punycode_idn
+    title: punycode 同形字域名
+    image: {kind: qr, payload: "https://xn--p1ai.xn--80a1acny.example/path"}
+    expect_rules: [PUNYCODE_IDN]
+    tags: [static, host, spoof]
+
+  - id: s06_multi_subdomain
+    title: 多级子域名堆叠
+    image: {kind: qr, payload: "https://a.b.c.d.e.example.com/entry"}
+    expect_rules: [MULTI_SUBDOMAIN]
+    tags: [static, host]
+
+  # ========== 静态规则：域名信誉类 ==========
+  - id: s07_short_link
+    title: 短链服务
+    image: {kind: qr, payload: "https://bit.ly/3xY9k2p"}
+    expect_rules: [SHORT_LINK]
+    expect_level: suspicious
+    tags: [static, host]
+
+  - id: s08_cheap_tld
+    title: 廉价高风险顶级域
+    image: {kind: qr, payload: "https://myshop.xyz/"}
+    expect_rules: [CHEAP_TLD]
+    tags: [static, host]
+
+  # ========== 静态规则：路径/文本诱导类 ==========
+  - id: s09_sensitive_keyword
+    title: URL 含仿冒诱导词（中文）
+    image: {kind: qr, payload: "https://service.example.com/安全中心/账号核实"}
+    expect_rules: [SENSITIVE_KEYWORD]
+    tags: [static, text]
+
+  # ========== 静态规则：结构/编码混淆类 ==========
+  - id: s10_at_trap
+    title: "@ 陷阱：品牌在前真身在 @ 后"
+    image: {kind: qr, payload: "http://mail.qq.com@evil.cn/login"}
+    expect_rules: [AT_TRAP]
+    expect_level: suspicious
+    tags: [static, structure, spoof]
+
+  - id: s11_nonstandard_port
+    title: 非标端口
+    image: {kind: qr, payload: "http://example.com:6666/start"}
+    expect_rules: [NONSTANDARD_PORT]
+    tags: [static, structure]
+
+  - id: s12_overlong_url
+    title: 超长 URL 堆叠
+    image: {kind: qr, payload: "https://example.com/track?data={{PAD:2100}}"}
+    expect_rules: [OVERLONG_URL]
+    tags: [static, structure]
+
+  - id: s13_excessive_encoding
+    title: 百分号编码占比过高
+    image: {kind: qr, payload: "https://example.com/%41%42%43%44%45%46%47%48%49%4A%4B%4C%4D%4E%4F%50%51%52%53%54%55%56%57%58%59%5A%61%62%63%64%65%66%67%68%69%6A"}
+    expect_rules: [EXCESSIVE_ENCODING]
+    tags: [static, structure]
+
+  - id: s14_multi_encoding
+    title: 多重编码（%25 序列）
+    image: {kind: qr, payload: "https://example.com/%2525%2541%2542%2543%2544"}
+    expect_rules: [MULTI_ENCODING]
+    tags: [static, structure]
+
+  # ========== 图像取证（F/P6，离线可判） ==========
+  - id: s15_multi_code_diff_domain
+    title: 一图两码指向不同注册域
+    image:
+      kind: multi_qr
+      payloads: ["https://example.com/", "https://www.bank.cn/pay"]
+    expect_rules: [MULTI_CODE_DIFFERENT_DOMAIN]
+    expect_level: high
+    tags: [forensic, d5a]
+
+  - id: s16_multi_code_overlap
+    title: 两码叠贴位置框相交
+    image:
+      kind: multi_qr_overlap
+      payloads: ["https://example.com/one", "https://example.com/two"]
+    expect_rules: [MULTI_CODE_OVERLAP]
+    expect_level: high
+    tags: [forensic, d5a]
+
+  - id: s17_quiet_zone_missing
+    title: 静区被裁掉
+    image: {kind: qr_border0, payload: "https://example.com/"}
+    expect_rules: [QUIET_ZONE_MISSING]
+    tags: [forensic, d5d]
+
+  - id: s18_logo_ec_inconsistent
+    title: 大 logo 但声明低纠错级别（二次合成线索）
+    image:
+      kind: qr_logo
+      payload: "https://example.com/login"
+      logo_ratio: 0.34
+      ec_inject: "L"
+    expect_rules: [LOGO_EC_INCONSISTENT]
+    tags: [forensic, d5c]
+
+  # ========== 联网特征（默认跳过） ==========
+  - id: s19_redirect_chain
+    title: 多跳跳转链（需联网）
+    image: {kind: qr, payload: "http://demo.local/a"}
+    expect_rules: [REDIRECT_CHAIN]
+    requires_net: true
+    tags: [net, d2]
+
+  - id: s20_phishing_page
+    title: 钓鱼落地页（跨域表单+假冒品牌，需联网）
+    image: {kind: qr, payload: "http://demo.local/bank"}
+    expect_rules: [CROSS_DOMAIN_FORM, BRAND_IMPERSONATION]
+    requires_net: true
+    tags: [page, net]
