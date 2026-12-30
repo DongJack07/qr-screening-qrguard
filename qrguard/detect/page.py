@@ -24,6 +24,11 @@ _READ_CHUNK_BYTES = 64 * 1024
 _CROSS_DOMAIN_FORM_WEIGHT = 25
 _MARKER_WEIGHT = 0
 _MAX_EVIDENCE_CHARS = 500
+# SUSPICIOUS_IMAGE_PATTERN 的量级门槛（2026-12-30 队长授权）：
+# 登录页 / 落地页挂一张 logo、一张 banner 没写 alt 是常态，不构成"文本图片化"线索。
+_IMAGE_PATTERN_MIN_COUNT = 3         # 图片总数低于该值直接不判
+_IMAGE_PATTERN_MIN_MISSING_ALT = 2   # 缺 alt 的图片至少这么多张
+_IMAGE_PATTERN_MIN_ALT_RATIO = 0.6   # 缺 alt 占全部图片的比例下限
 _CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?\s*([a-zA-Z0-9._-]+)", re.IGNORECASE)
 _JS_LOCATION_RE = re.compile(
     r"(?:(?:window|self|top|parent|document)\s*\.\s*)*"
@@ -653,20 +658,34 @@ def extract_resource_features(raw_html: str, page_url: str, category: str = "htm
             host = _url_host(absolute)
             if host:
                 absolute_hosts.append(host)
-        page_host = _url_host(page_url)
-        external_hosts = [host for host in absolute_hosts if host != page_host]
+        page_key = _domain_key(_url_host(page_url))
+        # 外部域按注册域比较：同站的 cdn / static 子域不算外部资源
+        external_hosts = [h for h in absolute_hosts if _domain_key(h) != page_key]
         distinct_external = list(dict.fromkeys(external_hosts))
-        evidence = []
+        total = len(parser.image_urls)
         if len(parser.image_urls) == len(parser.image_alt_texts):
             missing_alt = sum(1 for alt in parser.image_alt_texts if not alt)
         else:
             missing_alt = 0
-        if distinct_external:
-            evidence.append(f"图片共 {len(parser.image_urls)} 张，来自外部域 {len(distinct_external)} 个")
-        if len(parser.image_urls) == 1 and distinct_external:
-            evidence.append(f"全部图片指向同一外部 CDN/域：{distinct_external[0]}")
-        if missing_alt:
-            evidence.append(f"缺少 alt 文本的图片 {missing_alt} 张，正文信息可能被图片化")
+        evidence = []
+        # 2026-12-30 队长授权：旧口径只要有 1 张外部图或 1 张缺 alt 就给线索，
+        # 登录页一张 logo 没写 alt 是常态，把学习通登录码这类正常页推成了可疑。
+        # 现在要求"量级"：图片够多且缺 alt 占比够高，才算正文图片化；
+        # 单一外部域也要求全部图片集中且数量达标，才算模板图。
+        if total >= _IMAGE_PATTERN_MIN_COUNT and missing_alt >= _IMAGE_PATTERN_MIN_MISSING_ALT:
+            ratio = missing_alt / total
+            if ratio >= _IMAGE_PATTERN_MIN_ALT_RATIO:
+                evidence.append(
+                    f"图片共 {total} 张，其中 {missing_alt} 张缺少 alt 文本"
+                    f"（占比 {ratio:.0%}），正文信息可能被图片化"
+                )
+        if (
+            total >= _IMAGE_PATTERN_MIN_COUNT
+            and distinct_external
+            and len(external_hosts) == total
+            and len(distinct_external) == 1
+        ):
+            evidence.append(f"全部 {total} 张图片指向同一外部 CDN/域：{distinct_external[0]}")
         if evidence:
             findings.append(_feature(
                 "SUSPICIOUS_IMAGE_PATTERN",

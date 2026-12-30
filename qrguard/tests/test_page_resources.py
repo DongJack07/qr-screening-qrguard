@@ -54,29 +54,56 @@ class TestResourceFeatures(unittest.TestCase):
         self.assertNotIn("FORCED_DOWNLOAD_LINK", self._ids(self._extract(html)))
 
     def test_single_external_cdn_is_marked(self):
-        html = '<img src="https://cdn.example.net/pic1.jpg">'
+        """全部图片集中于同一外部域且数量达标 → 标记模板图线索。"""
+        html = "".join(
+            f'<img src="https://cdn.example.net/pic{i}.jpg" alt="图{i}">' for i in range(4)
+        )
         findings = self._extract(html)
         matched = [f for f in findings if f["rule_id"] == "SUSPICIOUS_IMAGE_PATTERN"]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["weight"], 0)
         self.assertIn("cdn.example.net", matched[0]["evidence"])
 
+    def test_single_logo_image_is_not_marked(self):
+        """登录页挂一张外部 logo（旧口径唯一命中场景）→ 新口径不判。"""
+        html = '<img src="https://cdn.example.net/logo.png">'
+        self.assertNotIn("SUSPICIOUS_IMAGE_PATTERN", self._ids(self._extract(html)))
+
     def test_missing_alt_is_marked_as_text_as_image_clue(self):
         html = (
             '<img src="https://www.example.com/a.jpg" alt="">'
             '<img src="https://www.example.com/b.jpg">'
+            '<img src="https://www.example.com/c.jpg">'
+            '<img src="https://www.example.com/d.jpg" alt="正常图">'
         )
         findings = self._extract(html)
         matched = [f for f in findings if f["rule_id"] == "SUSPICIOUS_IMAGE_PATTERN"]
         self.assertEqual(len(matched), 1)
         self.assertIn("缺少 alt", matched[0]["evidence"])
 
+    def test_few_missing_alt_images_are_not_marked(self):
+        """图片少、或缺 alt 只是零星几张 → 不构成正文图片化线索。"""
+        html = (
+            '<img src="https://www.example.com/a.jpg" alt="">'
+            '<img src="https://www.example.com/b.jpg" alt="图">'
+            '<img src="https://www.example.com/c.jpg" alt="图">'
+            '<img src="https://www.example.com/d.jpg" alt="图">'
+        )
+        self.assertNotIn("SUSPICIOUS_IMAGE_PATTERN", self._ids(self._extract(html)))
+
     def test_local_images_with_alt_are_benign(self):
         html = '<img src="/logo.png" alt="logo"><img src="/photo.jpg" alt="产品照片">'
         self.assertNotIn("SUSPICIOUS_IMAGE_PATTERN", self._ids(self._extract(html)))
 
+    def test_same_site_cdn_subdomain_is_not_external(self):
+        """同注册域的 cdn/static 子域不算外部资源，不应触发模板图线索。"""
+        html = "".join(
+            f'<img src="https://cdn.example.com/pic{i}.jpg" alt="图{i}">' for i in range(4)
+        )
+        self.assertNotIn("SUSPICIOUS_IMAGE_PATTERN", self._ids(self._extract(html)))
+
     def test_relative_image_urls_are_resolved(self):
-        html = '<img src="/images/promo.png" alt="">'
+        html = "".join(f'<img src="/images/promo{i}.png" alt="">' for i in range(3))
         findings = self._extract(html)
         # 相对路径解析到同域，不应被判为外部 CDN；仅缺少 alt 触发标记
         matched = [f for f in findings if f["rule_id"] == "SUSPICIOUS_IMAGE_PATTERN"]
@@ -85,12 +112,18 @@ class TestResourceFeatures(unittest.TestCase):
 
     def test_resources_are_never_downloaded(self):
         with mock.patch.object(page.net, "_establish_stream", side_effect=AssertionError("禁止下载")):
-            findings = self._extract('<img src="https://cdn.example.net/x.png">')
+            findings = self._extract(
+                '<img src="https://cdn.example.net/x.png" alt="">'
+                '<img src="https://cdn.example.net/y.png" alt="">'
+                '<img src="https://cdn.example.net/z.png" alt="">'
+            )
         self.assertIn("SUSPICIOUS_IMAGE_PATTERN", self._ids(findings))
 
     def test_all_resource_findings_are_unscored_with_evidence(self):
         html = (
-            '<img src="https://cdn.example.net/a.png">'
+            '<img src="https://cdn.example.net/a.png" alt="">'
+            '<img src="https://cdn.example.net/b.png" alt="">'
+            '<img src="https://cdn.example.net/c.png" alt="">'
             '<a href="https://example.net/app.apk">apk</a>'
         )
         findings = self._extract(html)

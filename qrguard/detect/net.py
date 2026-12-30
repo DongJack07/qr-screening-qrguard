@@ -77,6 +77,8 @@ from . import static
 _STEP_TIMEOUT = 3.0          # 单步连接/握手/读写硬上限（秒）
 _DEFAULT_BUDGET = 20.0       # 一次 detect 的总预算默认秒数
 _MAX_HOPS = 5                # 手动跟跳最多 5 跳
+# 同注册域内的跳转容忍跳数：不超过该值的纯站内跳转不报 REDIRECT_CHAIN
+_SAME_SITE_HOP_TOLERANCE = 2
 _MAX_HEADER_BYTES = 16 * 1024
 _MAX_FEED_BYTES = 1024 * 1024
 _DOMAIN_AGE_DAYS = 90        # 域名注册不足 3 个月（90 天）
@@ -97,7 +99,7 @@ _USER_AGENT = "qrguard/1.0 (read-only security check)"
 
 # weight 先写常量，P7 统一收编（集中在此便于队长收编）
 _WEIGHTS = {
-    "REDIRECT_CHAIN": 10,            # 第 2 跳起每多一跳 +5，封顶 25
+    "REDIRECT_CHAIN": 10,            # 按跨域跳数计，第 2 跳起每多一跳 +5，封顶 25
     "CROSS_DOMAIN_REDIRECT": 20,
     "REDIRECT_LIMIT_EXCEEDED": 25,
     "HTTPS_TO_HTTP_DOWNGRADE": 30,
@@ -741,6 +743,22 @@ def _redirect_chain_weight(hops: int) -> int:
     return min(25, _WEIGHTS["REDIRECT_CHAIN"] + 5 * max(0, hops - 1))
 
 
+def _is_same_site_hop(from_url: str, to_url: str) -> bool:
+    """这一跳是否留在同一个注册域内。
+
+    2026-12-30 队长授权：同注册域内的跳转属于站点自身行为（http→https 升级、
+    www 与裸域归一、登录/接口服务分发到 api 子域），不构成"跳转链混淆"信号。
+    跨域风险由 CROSS_DOMAIN_REDIRECT 单独判定，两条规则不再重复计分。
+    """
+    a = _split_url(from_url)
+    b = _split_url(to_url)
+    if not a or not b:
+        return False
+    ra = _registrable_domain(a[1])
+    rb = _registrable_domain(b[1])
+    return bool(ra) and ra == rb
+
+
 # ================================ D2：跳转链 ================================
 
 def _follow_redirects(initial_url: str, channel: _Channel, budget: _Budget, tls_records: dict) -> dict:
@@ -804,13 +822,26 @@ def _redirect_findings(chain: dict, origin_host: str) -> list[dict]:
     findings: list[dict] = []
     hops = chain["hops"]
     if hops:
-        seq = " → ".join([h["from"] for h in hops] + [hops[-1]["to"]])
-        findings.append(_finding(
-            "REDIRECT_CHAIN",
-            f"链接发生 {len(hops)} 次跳转（链路共 {len(hops) + 1} 环）",
-            f"{len(hops)} 次跳转: {seq[:240]}",
-            weight=_redirect_chain_weight(len(hops)),
-        ))
+        cross_hops = [h for h in hops if not _is_same_site_hop(h["from"], h["to"])]
+        same_site_count = len(hops) - len(cross_hops)
+        # 2026-12-30 队长授权：只在"跨域跳"或"站内连跳超 2 次"时报跳转链。
+        # 同注册域内的 1–2 跳（http→https、www↔裸域、登录服务分发到 api 子域）是
+        # 站点自身行为，旧口径一律计分把学习通登录码这类正常码推成了可疑。
+        if cross_hops or same_site_count > _SAME_SITE_HOP_TOLERANCE:
+            counted = len(cross_hops) if cross_hops else same_site_count
+            seq = " → ".join([h["from"] for h in hops] + [hops[-1]["to"]])
+            note = (
+                f"其中跨域 {len(cross_hops)} 跳、站内 {same_site_count} 跳"
+                if cross_hops and same_site_count
+                else ("全部为站内跳转" if same_site_count == len(hops) else "")
+            )
+            findings.append(_finding(
+                "REDIRECT_CHAIN",
+                f"链接发生 {len(hops)} 次跳转（链路共 {len(hops) + 1} 环）"
+                + (f"，{note}" if note else ""),
+                f"{len(hops)} 次跳转: {seq[:240]}",
+                weight=_redirect_chain_weight(counted),
+            ))
     domains: list[str] = []
     visit_urls = [h["from"] for h in hops] + ([hops[-1]["to"]] if hops else [])
     for host in [origin_host] + [(_split_url(u) or (None, "", None, None, None))[1] for u in visit_urls]:

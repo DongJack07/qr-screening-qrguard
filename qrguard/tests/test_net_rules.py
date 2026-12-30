@@ -409,6 +409,74 @@ class TestRedirects(_P4TestBase):
         ip_literal_static = [f for f in out if f["rule_id"] == "IP_LITERAL" and f["module"] == "static"]
         self.assertEqual(len(ip_literal_static), 0)
 
+    def test_same_site_single_hop_is_not_flagged(self):
+        """站内 1 跳（登录服务分发到 api 子域）不报跳转链 —— 学习通登录码误报回归。"""
+        u0 = "http://passport2.example.com/toauthlogin?uuid=x"
+        u1 = "http://passport2-api.example.com/confirm"
+        out, ctx, _ = self._run_scripted_http(
+            {u0: _http_response(302, u1), u1: _http_response(200)}, u0
+        )
+        ids = [f["rule_id"] for f in out]
+        self.assertNotIn("REDIRECT_CHAIN", ids)
+        self.assertNotIn("CROSS_DOMAIN_REDIRECT", ids)
+        self.assertEqual(ctx["final_url"], u1)
+
+    def test_same_site_two_hops_still_tolerated(self):
+        """站内 2 跳（裸域→www→静态子域）仍在容忍范围内。"""
+        u0 = "http://example.com/a"
+        u1 = "http://www.example.com/a"
+        u2 = "http://static.example.com/a"
+        out, _, _ = self._run_scripted_http(
+            {
+                u0: _http_response(301, u1),
+                u1: _http_response(301, u2),
+                u2: _http_response(200),
+            },
+            u0,
+        )
+        ids = [f["rule_id"] for f in out]
+        self.assertNotIn("REDIRECT_CHAIN", ids)
+        self.assertNotIn("REDIRECT_LIMIT_EXCEEDED", ids)
+
+    def test_same_site_many_hops_still_flagged(self):
+        """站内连跳超过容忍跳数仍要报 —— 容忍不是无限豁免。"""
+        urls = [f"http://hop{i}.example.com/step" for i in range(4)]
+        responses = {urls[i]: _http_response(302, urls[i + 1]) for i in range(3)}
+        responses[urls[3]] = _http_response(200)
+        out, _, _ = self._run_scripted_http(responses, urls[0])
+        self.assertIn("REDIRECT_CHAIN", [f["rule_id"] for f in out])
+
+    def test_cross_domain_single_hop_still_flagged(self):
+        """跨域跳转必须照报，权重按跨域跳数计。"""
+        u0 = "http://short.test/s"
+        u1 = "http://landing.other.test/page"
+        out, _, _ = self._run_scripted_http(
+            {u0: _http_response(302, u1), u1: _http_response(200)}, u0
+        )
+        chain = [f for f in out if f["rule_id"] == "REDIRECT_CHAIN"]
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(chain[0]["weight"], 10)
+        self.assertIn("CROSS_DOMAIN_REDIRECT", [f["rule_id"] for f in out])
+
+    def test_mixed_hops_weight_counts_only_cross_domain(self):
+        """站内 2 跳 + 跨域 1 跳：权重只按跨域那 1 跳算，不叠加站内跳。"""
+        u0 = "http://s1.a.test/1"
+        u1 = "http://s2.a.test/2"
+        u2 = "http://s3.a.test/3"
+        u3 = "http://evil.other.test/4"
+        out, _, _ = self._run_scripted_http(
+            {
+                u0: _http_response(302, u1),
+                u1: _http_response(302, u2),
+                u2: _http_response(302, u3),
+                u3: _http_response(200),
+            },
+            u0,
+        )
+        chain = [f for f in out if f["rule_id"] == "REDIRECT_CHAIN"]
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(chain[0]["weight"], 10)  # 1 次跨域跳，不是 3 跳的 20
+
     def test_max_five_hops_limit(self):
         urls = [f"http://hop{i}.test/{i}" for i in range(10)]
         responses = {urls[i]: _http_response(302, urls[i + 1]) for i in range(9)}

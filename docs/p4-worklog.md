@@ -21,6 +21,10 @@
 - 手动逐跳最多跟随 5 次 `Location`（301/302/303/307/308），相对路径用 `urljoin` 拼接。
 - 只跟 `http/https`，拒绝 `file://`、`ftp://` 等协议；禁止 HTTPS 降级跳明文 HTTP（`HTTPS_TO_HTTP_DOWNGRADE`，weight 30，拒跳且不向明文目标发包）。
 - 产出 `REDIRECT_CHAIN`（10 起每跳 +5 封顶 25）、`CROSS_DOMAIN_REDIRECT`（20，按注册域比较）、`REDIRECT_LIMIT_EXCEEDED`（25）。
+- 2026-12-30 队长授权修正 `REDIRECT_CHAIN` 口径：**同注册域内的跳转（http→https、www↔裸域、登录服务分发到 api 子域）不算跳转链信号**，
+  只在"出现跨域跳"或"站内连跳超过 2 次"时才产出，权重按跨域跳数计。旧口径只要有 1 跳就计 10 分，
+  把超星学习通登录码（`passport2.chaoxing.com` → `passport2-api.chaoxing.com`）这类正常码推成了可疑。
+  跨域风险仍由 `CROSS_DOMAIN_REDIRECT` 独立判定，两条规则不再重复计分。
 - `context["final_url"]`：正常落地写最终 URL；超 5 跳未落地写 `None`；中途失败写最后确认可达的地址；降级拦截停在最后确认的 https 地址。
 - 落地 URL 复跑 `static.detect`（D1），按 `(rule_id, evidence)` 扣除原 URL 已有命中防止重复计分；落地为 IP 额外产 `REDIRECT_TO_IP`(25)。
 
