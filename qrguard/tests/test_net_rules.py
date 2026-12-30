@@ -535,6 +535,128 @@ class TestWhoisDnsBlocklist(_P4TestBase):
         self.assertTrue(all(f["rule_id"] == "UNVERIFIABLE" and f["weight"] == 0 for f in out))
         self.assertFalse(any(f["rule_id"] == "DOMAIN_TOO_YOUNG" for f in out))
 
+    def test_whois_falls_back_to_registered_domain(self):
+        """二级域在 whois 上是 No match → 应回退注册主域查到年龄（而不是判查不了）。"""
+        queried = []
+
+        def fake_query(channel, server, query, budget):
+            queried.append(query)
+            if query == "u.wechat.com":
+                return "No match for domain U.WEIXAT.COM"
+            return "Domain Name: wechat.com\nCreation Date: 2003-11-28T19:15:44Z\n"
+
+        with mock.patch.object(net, "_whois_query", side_effect=fake_query):
+            out = net._domain_age_findings(channel=None, hosts=["u.wechat.com"], budget=net._Budget(20))
+        self.assertIn("u.wechat.com", queried)
+        self.assertIn("wechat.com", queried, "应回退到注册主域再查一次")
+        self.assertFalse(any(f["rule_id"] == "UNVERIFIABLE" for f in out), out)
+        self.assertFalse(any(f["rule_id"] == "DOMAIN_TOO_YOUNG" for f in out))
+
+    def test_whois_fallback_failure_stays_unverifiable(self):
+        """回退后仍查不到 → 仍然报 UNVERIFIABLE，不静默当安全。"""
+        with mock.patch.object(net, "_whois_query", return_value="No match for domain"):
+            out = net._domain_age_findings(channel=None, hosts=["u.wechat.com"], budget=net._Budget(20))
+        self.assertTrue(all(f["rule_id"] == "UNVERIFIABLE" and f["weight"] == 0 for f in out))
+        self.assertIn("注册主域", out[0]["reason"])
+
+    def test_openphish_follows_redirect_only_to_allowed_host(self):
+        """feed 302 到白名单域名 → 允许跟随；跳到陌生域名 → 拒绝。"""
+        self.assertIn("raw.githubusercontent.com", net._OPENPHISH_FEED_FOLLOW_HOSTS)
+
+    def test_head_timeout_falls_back_to_readonly_get(self):
+        """有些站点对 HEAD 挂死无响应 → 退化为一次只读 GET（同样不带 Cookie/Referer）。"""
+        class _TimeoutSocket(_FakeSocket):
+            def makefile(self, mode: str, *args, **kwargs):
+                class _Reader:
+                    def read(self, n=-1):
+                        raise socket.timeout("read timed out")
+
+                    def readline(self, limit=-1):
+                        raise socket.timeout("read timed out")
+
+                    def close(self):
+                        pass
+
+                return _Reader()
+
+        opened = []
+
+        def fake_establish(channel, scheme, host, port, budget, tls_records):
+            opened.append(host)
+            if len(opened) == 1:
+                return _TimeoutSocket()
+            return _FakeSocket(_http_response(302, "http://other.example/"))
+
+        with mock.patch.object(net, "_establish_stream", side_effect=fake_establish):
+            out = net._probe_http(None, "http://head-hang.example/", net._Budget(20), {})
+        self.assertEqual(len(opened), 2, "HEAD 超时后应再用 GET 试一次")
+        self.assertEqual(out["status"], 302)
+        self.assertEqual(out["location"], "http://other.example/")
+
+    def test_head_timeout_fallback_still_sends_no_cookie(self):
+        """退化后的 GET 同样不能带 Cookie/Referer/Authorization。"""
+        class _TimeoutSocket(_FakeSocket):
+            def makefile(self, mode: str, *args, **kwargs):
+                class _Reader:
+                    def read(self, n=-1):
+                        raise socket.timeout("read timed out")
+
+                    def readline(self, limit=-1):
+                        raise socket.timeout("read timed out")
+
+                    def close(self):
+                        pass
+
+                return _Reader()
+
+        socks = []
+
+        def fake_establish(channel, scheme, host, port, budget, tls_records):
+            sock = _TimeoutSocket() if not socks else _FakeSocket(_http_response(200))
+            socks.append(sock)
+            return sock
+
+        with mock.patch.object(net, "_establish_stream", side_effect=fake_establish):
+            net._probe_http(None, "http://head-hang.example/", net._Budget(20), {})
+        get_sock = socks[-1]
+        sent = bytes(get_sock.sent).decode("latin-1", "replace")
+        self.assertTrue(sent.startswith("GET "), sent[:40])
+        self.assertNotIn("Cookie", sent)
+        self.assertNotIn("Referer", sent)
+        self.assertNotIn("Authorization", sent)
+
+    def test_fetch_refuses_redirect_to_unauthorized_host(self):
+        """重定向到未授权域名必须拒绝（不把来源不明的数据当黑名单比对）。"""
+        class _Chan(net._Channel):
+            def __init__(self, raws):
+                self.raws = list(raws)
+
+            def open_tcp(self, target_host, port, budget):
+                return _FakeSocket(self.raws.pop(0))
+
+        ch = _Chan([_http_response(302, "http://evil.example/feed.txt")])
+        with self.assertRaises(net._FetchError) as ctx:
+            net._fetch_via_channel(ch, "http://openphish.local/feed.txt", net._Budget(20),
+                                    follow_hosts=net._OPENPHISH_FEED_FOLLOW_HOSTS)
+        self.assertIn("未授权域名", str(ctx.exception))
+
+    def test_fetch_follows_redirect_inside_allowlist(self):
+        """302 到白名单域名 → 跟随后取到正文（覆盖 openphish 302 到 githubusercontent 的真实情况）。"""
+        class _Chan(net._Channel):
+            def __init__(self, raws):
+                self.raws = list(raws)
+
+            def open_tcp(self, target_host, port, budget):
+                return _FakeSocket(self.raws.pop(0))
+
+        ch = _Chan([
+            _http_response(302, "http://raw.githubusercontent.com/openphish/public_feed/main/feed.txt"),
+            _http_response(200, None, b"http://evil.example/x\n"),
+        ])
+        raw = net._fetch_via_channel(ch, "http://openphish.local/feed.txt", net._Budget(20),
+                                     follow_hosts=net._OPENPHISH_FEED_FOLLOW_HOSTS)
+        self.assertIn(b"evil.example", raw)
+
     def test_dns_uses_remote_records_only_and_detects_cheap_host(self):
         getaddr_calls = []
 

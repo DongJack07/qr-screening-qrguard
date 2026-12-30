@@ -21,6 +21,8 @@ def main() -> int:
     ap.add_argument("--proxy", metavar="URL",
                     help="联网取证用的代理地址（如 http://127.0.0.1:7890），"
                          "优先于 QRGUARD_PROXY 环境变量；不设则走严格模式（本机零出站）")
+    ap.add_argument("--net-step-timeout", type=float, metavar="SEC",
+                    help="单步（单跳/单请求）超时秒数，默认 3；境内直连境外大站时建议调大到 6-10")
     args = ap.parse_args()
 
     stages = [
@@ -42,6 +44,8 @@ def main() -> int:
             context = {"image_path": args.image, "codes": decoded["codes"]}
             if args.proxy:
                 context["proxy_url"] = args.proxy
+            if args.net_step_timeout:
+                context["net_step_timeout"] = args.net_step_timeout
             for mod in (static, net, page, forensic):
                 findings.extend(mod.detect(parsed, context))
         result = score.score(findings, {"parsed": parsed_list})

@@ -80,6 +80,13 @@ _DOMAIN_AGE_DAYS = 90        # 域名注册不足 3 个月（90 天）
 
 _BLOCKLIST_PATH = Path(__file__).resolve().parent.parent / "rules" / "blocklist.txt"
 _OPENPHISH_FEED_URL = "https://openphish.com/feed.txt"
+# feed 现在 302 到 raw.githubusercontent.com 分发；只允许在这几个域名内跟随重定向
+_OPENPHISH_FEED_FOLLOW_HOSTS = frozenset({
+    "openphish.com",
+    "www.openphish.com",
+    "raw.githubusercontent.com",
+    "githubusercontent.com",
+})
 _URLHAUS_API_URL = "https://urlhaus-api.abuse.ch/v1/url/"
 _PHISHTANK_API_URL = "https://check.phishtank.com/api.php"
 
@@ -161,15 +168,22 @@ class _FetchError(Exception):
     """单跳 HTTP/TLS 只读取证失败（证书校验错误不在此列，证书错误当数据）。"""
 
 
+class _FetchTimeout(_FetchError):
+    """单跳请求读超时（可退化为只读 GET 重试；与其他失败区分开）。"""
+
+
 # ================================ 预算时钟 ================================
 
 class _Budget:
     """单调时钟 deadline：所有出站共用同一个总预算。"""
 
-    def __init__(self, total: float, clock=None):
+    def __init__(self, total: float, clock=None, step_timeout: float | None = None):
         self.clock = clock or time.monotonic
         self.total = max(0.0, float(total))
         self.deadline = self.clock() + self.total
+        # 单步超时：默认 3s；可用 context["net_step_timeout"] 按网络环境调大
+        # （境内直连境外大站时 3s 常常不够，导致本该完成的检查被判"未完成"）
+        self.step = float(step_timeout) if step_timeout else _STEP_TIMEOUT
 
     def remaining(self) -> float:
         return self.deadline - self.clock()
@@ -178,7 +192,7 @@ class _Budget:
         rem = self.remaining()
         if rem <= 0:
             raise _BudgetExceeded("网络取证总预算耗尽")
-        return max(0.001, min(_STEP_TIMEOUT, rem))
+        return max(0.001, min(self.step, rem))
 
     def check(self) -> None:
         self.step_timeout()
@@ -503,7 +517,9 @@ def _send_head_request(sock: socket.socket, target: str, host_hdr: str, method: 
         resp.begin()
         status = resp.status
         location = resp.getheader("Location")
-    except (http.client.HTTPException, OSError, socket.timeout, TimeoutError) as exc:
+    except (socket.timeout, TimeoutError) as exc:
+        raise _FetchTimeout(f"响应读取超时: {exc}") from exc
+    except (http.client.HTTPException, OSError) as exc:
         raise _FetchError(f"响应读取失败: {exc}") from exc
     finally:
         try:
@@ -525,8 +541,15 @@ def _probe_http(channel: _Channel, url: str, budget: _Budget, tls_records: dict)
     sock = None
     try:
         sock = _establish_stream(channel, scheme, host, port, budget, tls_records)
-        status, location = _send_head_request(sock, target, host_hdr, "HEAD", budget)
-        if status in (405, 501):
+        status = None
+        location = None
+        try:
+            status, location = _send_head_request(sock, target, host_hdr, "HEAD", budget)
+        except _FetchTimeout:
+            # 有些站点/CDN 对 HEAD 不返回任何响应（连接挂死）。退化为一次只读 GET：
+            # 同样不带 Cookie/Referer/Authorization、不读响应体、不执行 JS，安全姿态不变。
+            status = None
+        if status is None or status in (405, 501):
             sock.close()
             sock = _establish_stream(channel, scheme, host, port, budget, tls_records)
             status, location = _send_head_request(sock, target, host_hdr, "GET", budget)
@@ -786,14 +809,31 @@ def _whois_created_age_days(channel: _Channel, host: str, budget: _Budget) -> in
     return int((now - dt).total_seconds() // 86400)
 
 
+def _registered_domain_of(host: str) -> str | None:
+    """取注册主域：whois 服务器只认注册主域，直接查二级域会返回 No match。"""
+    try:
+        parsed = _parse.parse_payload(f"https://{host}")
+    except Exception:
+        return None
+    reg = str(parsed.get("registered_domain") or "").strip().lower().rstrip(".")
+    return reg or None
+
+
 def _domain_age_findings(channel: _Channel, hosts: list[str], budget: _Budget) -> list[dict]:
     findings: list[dict] = []
     for host in hosts:
         if _is_ip_literal(host):
             continue
+        reg: str | None = None
         try:
             budget.check()
             age = _whois_created_age_days(channel, host, budget)
+            if age is None:
+                # 二级域在 whois 上查不到（No match）→ 回退到注册主域再查一次
+                reg = _registered_domain_of(host)
+                if reg and reg != host.lower().rstrip("."):
+                    budget.check()
+                    age = _whois_created_age_days(channel, reg, budget)
         except _BudgetExceeded:
             findings.append(_unverifiable("whois", f"查询 {host} 时总预算耗尽"))
             break
@@ -801,7 +841,8 @@ def _domain_age_findings(channel: _Channel, hosts: list[str], budget: _Budget) -
             findings.append(_unverifiable("whois", f"{host}: {exc}"))
             continue
         if age is None:
-            findings.append(_unverifiable("whois", f"{host} 未查到注册时间，无法判断域名年龄"))
+            suffix = f"（注册主域 {reg} 亦未查到）" if reg else ""
+            findings.append(_unverifiable("whois", f"{host} 未查到注册时间，无法判断域名年龄{suffix}"))
         elif age < _DOMAIN_AGE_DAYS:
             findings.append(_finding(
                 "DOMAIN_TOO_YOUNG",
@@ -938,43 +979,79 @@ def _match_blocklist(entries: list[str], urls_and_hosts: list[tuple[str, str]]) 
     return None
 
 
-def _fetch_via_channel(channel: _Channel, url: str, budget: _Budget, method: str = "GET",
-                       body: bytes | None = None, max_bytes: int = _MAX_FEED_BYTES) -> bytes:
-    """经通道向黑名单情报接口请求（非目标站点），全程受预算与 3s 单步超时约束。"""
-    budget.check()
-    parsed = _split_url(url)
-    if parsed is None:
-        raise _FetchError("非法情报接口 URL")
-    scheme, host, port, target, host_hdr = parsed
-    sock = _establish_stream(channel, scheme, host, port, budget, {})
+def _safe_close(resp) -> None:
+    """关闭 HTTPResponse：某些 socket 实现（测试替身）没有 flush，关闭失败不应影响主流程。"""
     try:
-        sock.settimeout(budget.step_timeout())
-        headers = f"{method} {target} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: {_USER_AGENT}\r\n"
-        if body is not None:
-            headers += f"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {len(body)}\r\n"
-        headers += "Connection: close\r\n\r\n"
-        sock.sendall(headers.encode("latin-1") + (body or b""))
-        resp = http.client.HTTPResponse(sock, method=method)
-        resp.begin()
-        if not (200 <= resp.status < 300):
-            # 非 2xx（如 302/403/404/503）绝不把错误页当黑名单数据继续比对（防止静默当作未命中）
-            raise _FetchError(f"情报接口返回 HTTP {resp.status}（未当作查询成功）")
-        chunks = []
-        read = 0
-        while read < max_bytes:
-            budget.check()
-            sock.settimeout(budget.step_timeout())
-            chunk = resp.read(min(65536, max_bytes - read))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            read += len(chunk)
         resp.close()
-        return b"".join(chunks)
-    except (http.client.HTTPException, OSError, socket.timeout, TimeoutError) as exc:
-        raise _FetchError(f"情报接口读取失败: {exc}") from exc
-    finally:
-        sock.close()
+    except Exception:
+        pass
+
+
+def _fetch_via_channel(channel: _Channel, url: str, budget: _Budget, method: str = "GET",
+                       body: bytes | None = None, max_bytes: int = _MAX_FEED_BYTES,
+                       follow_hosts: "frozenset[str] | set[str] | None" = None,
+                       max_hops: int = 3) -> bytes:
+    """经通道向黑名单情报接口请求（非目标站点），全程受预算与 3s 单步超时约束。
+
+    follow_hosts 非空时允许跟随 3xx：情报源换域名分发是常态
+    （openphish.com/feed.txt 现在 302 到 raw.githubusercontent.com），
+    但**只允许跳到白名单域名**，跳到陌生域名一律拒绝跟随——
+    绝不把来源不明的数据当黑名单比对，也不把 3xx 错误页当查询成功。
+    """
+    budget.check()
+    hops = 0
+    allowed = {h.lower() for h in follow_hosts} if follow_hosts else set()
+    while True:
+        parsed = _split_url(url)
+        if parsed is None:
+            raise _FetchError("非法情报接口 URL")
+        scheme, host, port, target, host_hdr = parsed
+        sock = _establish_stream(channel, scheme, host, port, budget, {})
+        try:
+            sock.settimeout(budget.step_timeout())
+            headers = f"{method} {target} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: {_USER_AGENT}\r\n"
+            if body is not None:
+                headers += f"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {len(body)}\r\n"
+            headers += "Connection: close\r\n\r\n"
+            sock.sendall(headers.encode("latin-1") + (body or b""))
+            resp = http.client.HTTPResponse(sock, method=method)
+            resp.begin()
+            if 300 <= resp.status < 400 and allowed:
+                location = resp.getheader("Location") or ""
+                _safe_close(resp)
+                if not location:
+                    raise _FetchError(f"情报接口返回 HTTP {resp.status} 但没有 Location 头")
+                if hops >= max_hops:
+                    raise _FetchError(f"情报接口重定向次数过多（超过 {max_hops} 跳）")
+                nxt = urljoin(url, location)
+                nparsed = _split_url(nxt)
+                if nparsed is None:
+                    raise _FetchError("情报接口重定向地址非法")
+                nhost = nparsed[1].lower()
+                if nhost not in allowed:
+                    raise _FetchError(f"情报接口重定向到未授权域名 {nhost}（拒绝跟随）")
+                url = nxt
+                hops += 1
+                continue
+            if not (200 <= resp.status < 300):
+                # 非 2xx（如 302/403/404/503）绝不把错误页当黑名单数据继续比对（防止静默当作未命中）
+                raise _FetchError(f"情报接口返回 HTTP {resp.status}（未当作查询成功）")
+            chunks = []
+            read = 0
+            while read < max_bytes:
+                budget.check()
+                sock.settimeout(budget.step_timeout())
+                chunk = resp.read(min(65536, max_bytes - read))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                read += len(chunk)
+            _safe_close(resp)
+            return b"".join(chunks)
+        except (http.client.HTTPException, OSError, socket.timeout, TimeoutError) as exc:
+            raise _FetchError(f"情报接口读取失败: {exc}") from exc
+        finally:
+            sock.close()
 
 
 def _blocklist_findings(urls_and_hosts: list[tuple[str, str]], context: dict, channel: _Channel | None,
@@ -995,7 +1072,8 @@ def _blocklist_findings(urls_and_hosts: list[tuple[str, str]], context: dict, ch
 
     if context.get("net_openphish", True):
         try:
-            raw = _fetch_via_channel(channel, _OPENPHISH_FEED_URL, budget)
+            raw = _fetch_via_channel(channel, _OPENPHISH_FEED_URL, budget,
+                                     follow_hosts=_OPENPHISH_FEED_FOLLOW_HOSTS)
             feed_lines = [ln.strip().lower() for ln in raw.decode("utf-8", "replace").splitlines() if ln.strip()]
             hit = _match_blocklist(feed_lines, urls_and_hosts)
             if hit:
@@ -1089,7 +1167,12 @@ def detect(parsed: dict, context: dict | None) -> list[dict]:
     _, origin_host, _, _, _ = sp
 
     clock = context.get("_clock") or time.monotonic
-    budget = _Budget(float(context.get("net_time_budget", _DEFAULT_BUDGET)), clock=clock)
+    try:
+        step_timeout = float(context.get("net_step_timeout") or _STEP_TIMEOUT)
+    except (TypeError, ValueError):
+        step_timeout = _STEP_TIMEOUT
+    budget = _Budget(float(context.get("net_time_budget", _DEFAULT_BUDGET)), clock=clock,
+                     step_timeout=step_timeout)
 
     channel, channel_err = _select_channel(context)
 
