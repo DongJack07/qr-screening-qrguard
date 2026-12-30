@@ -4,11 +4,30 @@
 各层还没实现时，会明确提示卡在哪一层、该找谁。
 """
 import argparse
+import socket
 import sys
 from pathlib import Path
 
 from . import decode, parse, score, report
 from .detect import static, net, page, forensic
+
+# 本机常见代理端口（v2rayN / Clash / 各类客户端），--proxy auto 时按序探测
+_COMMON_PROXY_PORTS = (10808, 7890, 7897, 1080, 8888, 20171, 1087, 1081, 4780)
+
+
+def _detect_local_proxy() -> str | None:
+    """探测本机监听中的常见代理端口，返回 http://127.0.0.1:<port>；没有则 None。"""
+    for port in _COMMON_PROXY_PORTS:
+        sock = socket.socket()
+        sock.settimeout(0.3)
+        try:
+            sock.connect(("127.0.0.1", port))
+            return f"http://127.0.0.1:{port}"
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return None
 
 
 def main() -> int:
@@ -20,10 +39,20 @@ def main() -> int:
     ap.add_argument("--out", metavar="PATH", help="报告写入文件而不是打印到屏幕")
     ap.add_argument("--proxy", metavar="URL",
                     help="联网取证用的代理地址（如 http://127.0.0.1:7890），"
-                         "优先于 QRGUARD_PROXY 环境变量；不设则走严格模式（本机零出站）")
+                         "写 auto 表示自动探测本机代理端口；不设则走严格模式（本机零出站）")
+    ap.add_argument("--html-out", metavar="PATH",
+                    help="同时把静态 HTML 报告写到该文件（终端仍打印文字报告）")
     ap.add_argument("--net-step-timeout", type=float, metavar="SEC",
                     help="单步（单跳/单请求）超时秒数，默认 3；境内直连境外大站时建议调大到 6-10")
     args = ap.parse_args()
+
+    proxy_url = args.proxy
+    if proxy_url and proxy_url.lower() == "auto":
+        proxy_url = _detect_local_proxy()
+        if proxy_url:
+            print(f"[proxy] 自动探测到本机代理：{proxy_url}")
+        else:
+            print("[proxy] 未探测到本机代理（10808/7890 等），按严格模式运行（本机零出站）")
 
     stages = [
         ("P1 解码(B)", lambda: decode.decode_image(args.image)),
@@ -42,8 +71,8 @@ def main() -> int:
             parsed = parse.parse_payload(text)
             parsed_list.append(parsed)
             context = {"image_path": args.image, "codes": decoded["codes"]}
-            if args.proxy:
-                context["proxy_url"] = args.proxy
+            if proxy_url:
+                context["proxy_url"] = proxy_url
             if args.net_step_timeout:
                 context["net_step_timeout"] = args.net_step_timeout
             for mod in (static, net, page, forensic):
@@ -51,6 +80,9 @@ def main() -> int:
         result = score.score(findings, {"parsed": parsed_list})
         fmt = "html" if args.html else ("json" if args.json else "text")
         output = report.render(result, fmt)
+        if args.html_out:
+            Path(args.html_out).write_text(report.render(result, "html"), encoding="utf-8")
+            print(f"[report] HTML 报告已写入 {args.html_out}")
         if args.out:
             Path(args.out).write_text(output, encoding="utf-8")
             print(f"报告已写入 {args.out}")

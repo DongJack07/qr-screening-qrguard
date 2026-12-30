@@ -61,6 +61,19 @@ An introductory cybersecurity course project that decodes a QR code, analyzes th
 
     python -m qrguard scan samples\normal.png
 
+**平时最省事的用法**：把二维码图片**直接拖到桌面上的 `扫二维码.cmd`**（项目根目录也有 `scan-qr.cmd`）。
+脚本会自动探测本机代理端口（10808/7890 等）、跑完整联网取证、生成 HTML 报告并用浏览器打开，
+终端同时打印文字报告。不开代理也能用，只是联网取证那几项会标注"未完成"。
+
+命令行完整参数：
+
+    python -m qrguard scan <图> [--json] [--html [--out PATH]] [--html-out PATH]
+                                    [--proxy URL|auto] [--net-step-timeout SEC]
+
+- `--proxy auto`：自动探测本机代理端口（默认不开代理 = 严格模式，本机零出站）
+- `--net-step-timeout`：单步超时秒数（默认 3，境内直连境外大站建议 8）
+- `--html-out PATH`：文字报告照常打印，同时把 HTML 报告写到文件
+
 全链路：decode → parse → static + net + page + forensic → score → report。
 net 模块默认严格模式（本机零出站），联网取证需在隔离环境或配置 QRGUARD_PROXY 代理。
 
